@@ -105,6 +105,31 @@ function face(id: string, jpeg: string, name: string, cx: number, cy: number, r:
   return `<g transform="translate(${cx - r} ${cy - r}) scale(${(r * 2) / 96})"><use href="#${id}"/></g>${ring}`
 }
 
+// Une personne du panneau Participants : sa photo, son nom, ce qu'elle fait.
+export type Member = { name: string; tag: string; under: string; online: boolean; busy: boolean; photo: string }
+export const MEMBER_W = 368
+export const MEMBER_H = 80
+export function memberCard(m: Member): string {
+  const [w, h] = [MEMBER_W, MEMBER_H]
+  const tag = m.tag ? short(m.tag, 11, 110) : ''
+  const tagW = tag ? Math.ceil(widthOf(tag, 11)) + 20 : 0
+  const room = w - 84 - 40
+  const name = short(m.name, 17, room - (tagW ? tagW + 10 : 0))
+  const at = 84 + widthOf(name, 17) + 8
+  return svg(w, h,
+    `<defs><linearGradient id="fond" x2="1" y2="1"><stop stop-color="#33206f"/><stop offset=".55" stop-color="#1d1147"/><stop offset="1" stop-color="#16204f"/></linearGradient>` +
+    `<linearGradient id="mine" x2=".6" y2="1"><stop stop-color="#8a5cf6"/><stop offset="1" stop-color="#3f5fe8"/></linearGradient>` +
+    `<linearGradient id="edge" x2=".5" y2="1"><stop stop-color="#fff" stop-opacity=".6"/><stop offset=".5" stop-color="#fff" stop-opacity=".12"/><stop offset="1" stop-color="#fff" stop-opacity=".3"/></linearGradient>` +
+    `${m.photo ? `<clipPath id="rond"><circle cx="48" cy="48" r="48"/></clipPath><image id="eux" href="data:image/jpeg;base64,${m.photo}" width="96" height="96" clip-path="url(#rond)"/>` : ''}</defs>` +
+    `<rect x=".75" y=".75" width="${w - 1.5}" height="${h - 1.5}" rx="24" fill="url(#fond)" stroke="url(#edge)" stroke-width="1.5"/><g fill="#fff" ${FONT}${m.online ? '' : ' opacity=".72"'}>` +
+    face('eux', m.photo, m.name, 44, 40, 25) +
+    `<circle cx="62" cy="58" r="6.5" fill="${m.online ? '#34e29b' : '#8a86a3'}" stroke="#241556" stroke-width="2.5"/>` +
+    `<text x="84" y="36" font-size="17" font-weight="650">${esc(name)}</text>` +
+    (tag ? `<rect x="${at}" y="21" width="${tagW}" height="20" rx="10" fill-opacity=".16"/><text x="${at + tagW / 2}" y="35" font-size="11" text-anchor="middle">${esc(tag)}</text>` : '') +
+    `<text x="84" y="57" font-size="12.5" fill="${m.busy ? '#c9b3ff' : '#fff'}" fill-opacity="${m.busy ? 1 : 0.78}">${esc(short(m.under, 12.5, room))}</text>` +
+    `<path d="M${w - 26} 33l7 7l-7 7" fill="none" stroke="#fff" stroke-opacity=".6" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></g>`)
+}
+
 const SAME = 5 * 60_000
 
 // La plaque du bas, où le panneau pose le champ et les boutons : sa hauteur, marges comprises.

@@ -19,6 +19,10 @@ Chez un invité, `salon` doit être installé **avant** `shared-session`, sinon 
 
 L'image est recadrée en carré et réduite à 96 × 96 avant l'envoi ; l'original et ses informations (lieu, date) ne partent pas. Elle passe par le serveur du plugin de partage, et elle est renvoyée à chaque nouveau salon que tu rejoins, jusqu'à `/photo off`.
 
+## Participants
+
+- « 👥 Participants », au-dessus du champ de message, ou `/membres` : la liste des personnes de la conversation partagée, en ligne ou non. Un clic sur une personne ouvre son profil.
+
 ## Profils
 
 - Clique sur la photo (ou le rond de couleur) à côté d'un message pour ouvrir le profil de la personne : photo, nom, bio, connectée ou non.

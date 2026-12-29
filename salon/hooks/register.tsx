@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import { CROSS, discussion, isEmoji, large, linkCard, shot, signCard, SMILE, voiceCard } from './discussion'
+import { CROSS, discussion, isEmoji, large, linkCard, MEMBER_H, MEMBER_W, memberCard, shot, signCard, SMILE, voiceCard } from './discussion'
 import type { ChatLine, Mic, Person, Photos, Private, PrivatePhoto, PrivateVoice, Room, Seen, View } from '../types'
 
 const seenA = atom({ plugin: 'salon', key: 'seen' } as const, null as Seen | null)
@@ -48,6 +48,8 @@ const THREAD_MAX = 300
 const BIO = /^\u{1FAAA} Bio · ([\s\S]*)$/u
 const BIO_MAX = 160
 const PROFILE = 'salon-profil'
+const MEMBERS = 'salon-membres'
+const openMembers = ($: EngineInterface) => $.ui.open({ id: MEMBERS, title: 'Participants', closeOnEscape: true })
 const PHOTO = /^\u{1F5BC}\u{FE0F} Photo de profil · (?:photo:([0-9a-f]{64})|aucune)$/u
 const PHOTO_MAX = 60_000
 const PS = ['powershell.exe', '-NoProfile', '-NonInteractive', '-STA', '-ExecutionPolicy', 'Bypass', '-File']
@@ -839,6 +841,7 @@ export const register: Register = on => {
     await $.command.register({ name: 'dm', description: 'Écrire aux autres dans la conversation, sans faire répondre Claude', argumentHint: '<message>', immediate: true })
     await $.command.register({ name: 'photo', description: 'Choisir ta photo de profil dans la session partagée', argumentHint: '[chemin de l’image | off]', immediate: true })
     await $.command.register({ name: 'profil', description: 'Voir ton profil, ou changer ta bio', argumentHint: '[ta bio | off]', immediate: true })
+    await $.command.register({ name: 'membres', description: 'Voir qui est dans la conversation partagée', immediate: true })
     // Un rechargement a coupé le micro et l'écoute, s'il y en avait.
     await stopMic($, false).catch(() => {})
     await update($, micA, () => null)
@@ -881,6 +884,53 @@ export const register: Register = on => {
   })
   on('ui.render', { component: 'CommandOutput' }, async ($, e, next) => faces(await next(e), await facesFor($, $.ui.resolve(e).Button)))
   on('ui.render', { component: 'Pane', requestId: 'shared-room' }, async ($, e, next) => faces(await next(e), await facesFor($, $.ui.resolve(e).Button)))
+
+  on('command.run', { command: 'membres' }, async $ => {
+    if (!(await read($, roomA))) return { text: 'Partage ou rejoins une session pour voir les participants.', isTextDisplayOnly: true }
+    await openMembers($)
+    return { text: 'Voici les participants.', isTextDisplayOnly: true }
+  })
+
+  // Le bouton au-dessus du message, sur la ligne de ce module.
+  on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
+    if (e.props.hasSurvey || !(await read($, roomA))) return next(e)
+    const { Box, Button } = $.ui.resolve(e)
+    const count = (await read($, peopleA)).filter(p => p.online).length
+    return (
+      <Box flexDirection="row" justifyContent="flex-end">
+        <Button key="membres" label={`\u{1F465} Participants · ${count} en ligne`} plain onPress={() => void openMembers($)} />
+      </Box>
+    )
+  })
+
+  on('ui.render', { component: 'Pane', requestId: 'salon-membres' }, async ($, e) => {
+    const el = $.ui.resolve(e)
+    const { Box, Button, Text } = el
+    const room = await read($, roomA)
+    if (!room) return <Text dimColor>La conversation n’est plus partagée.</Text>
+    const nicks = await read($, namesA)
+    const photos = await read($, photosA)
+    const by = (await read($, workingA))?.by
+    const rank = (p: Person) => (p.online ? 0 : 2) + (p.role === 'host' ? 0 : 1)
+    const people = [...(await read($, peopleA))].sort((a, b) => rank(a) - rank(b))
+    const rows = await Promise.all(people.map(async p => {
+      const nick = Object.hasOwn(nicks, p.name) ? nicks[p.name] : undefined
+      const busy = by === p.name
+      const state = busy ? 'Claude travaille sur sa demande' : p.online ? 'En ligne' : 'Pas connecté'
+      return { id: p.id, real: p.name, name: nick ?? p.name, tag: isMe(p, room) ? 'Toi' : '', busy, online: Boolean(p.online), under: `${state} · ${await titleOf($, p)}`, photo: Object.hasOwn(photos, p.name) ? (photos[p.name]?.jpeg ?? '') : '' }
+    }))
+    return (
+      <Box flexDirection="column" gap={1} alignItems="center" paddingY={1}>
+        <Text bold>{`${rows.length} dans la conversation · ${rows.filter(r => r.online).length} en ligne`}</Text>
+        {rows.map(r => (
+          <Button key={`membre-${r.id}`} label={`Profil de ${r.name}`} plain onPress={() => void openProfile($, r.real).catch(() => {})}>
+            {'Svg' in el ? <el.Svg source={memberCard(r)} alt={`${r.name}${r.tag ? ' (toi)' : ''}, ${r.under}`} width={MEMBER_W} height={MEMBER_H} /> : <Text>{`${r.online ? '●' : '○'} ${r.name}${r.tag ? ' (toi)' : ''} · ${r.under}`}</Text>}
+          </Button>
+        ))}
+        <Text dimColor size="caption">Clique sur une personne pour ouvrir son profil.</Text>
+      </Box>
+    )
+  })
 
   on('command.run', { command: 'profil' }, async ($, e) => {
     const text = oneLine(e.args)
