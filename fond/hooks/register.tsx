@@ -40,24 +40,35 @@ const LOOKS = {
     label: 'Orage violet',
     only: 'dark',
     roles: { accent: '#b98aff', danger: '#ff7b93', success: '#6fd8ae', warning: '#f0c26a', pro: '#d3b8ff' },
-    dark: { gray: { anchors: { 'surface-0': '#07040c', 'surface-1': '#0e0818', 'surface-2': '#150c24', 'surface-3': '#1d1130', 'text-primary': '#ffffff', 'text-secondary': '#ddd0f2', 'text-muted': '#b3a3cc' } } },
+    dark: { gray: { anchors: { 'surface-0': '#060609', 'surface-1': '#0d0d12', 'surface-2': '#14141a', 'surface-3': '#1b1b23', 'text-primary': '#ffffff', 'text-secondary': '#d6d5e0', 'text-muted': '#a9a8b8' } } },
   }),
 }
 const BUBBLES = {
   coucher: { mine: '#5a1f58', reply: '#170b26f0', tint: '#170b26' },
   nuit: { mine: '#1f3a75', reply: '#080d1ef0', tint: '#080d1e' },
-  orage: { mine: '#5b21b6', reply: '#07040cf0', tint: '#07040c' },
+  orage: { mine: '#25252ef0', reply: '#0e0e13ee', tint: '#0a0a0f' },
+} as const
+
+// Du verre fumé : un reflet en haut, un corps presque noir, un bord clair très fin.
+type Hex = `#${string}`
+const smoked = (top: Hex, middle: Hex, foot: Hex) =>
+  ({ fill: { gradient: { angle: 165, stops: [{ at: 0, color: top }, { at: 0.45, color: middle }, { at: 1, color: foot }] } }, borderWidth: 1, shadow: { y: 4, blur: 14, color: '#00000080' } }) as const
+const GLASS = {
+  mine: { ...smoked('#43434ff0', '#25252ef0', '#2d2d38f0'), borderColor: '#ffffff40', radius: 20 },
+  reply: { ...smoked('#23232bee', '#0e0e13ee', '#15151bee'), borderColor: '#ffffff26', radius: 20 },
+  tool: { ...smoked('#1d1d24ee', '#0e0e13ee', '#121217ee'), borderColor: '#ffffff1f', radius: 12, shadow: 'none' },
 } as const
 
 function lookOf(name: SceneName): ThemeSetArgs {
   const c = BUBBLES[name]
+  const g = name === 'orage' ? GLASS : null
   return {
     colors: LOOKS[name].theme,
-    backdrop: { scene: name, glass: { blur: 18, tint: c.tint, opacity: 0.7 } },
+    backdrop: { scene: name, glass: g ? { blur: 28, tint: c.tint, opacity: 0.55 } : { blur: 18, tint: c.tint, opacity: 0.7 } },
     style: {
-      UserMessage: { backgroundColor: c.mine, color: '#ffffff', radius: 16, paddingX: 14, paddingY: 10 },
-      AssistantMessage: { backgroundColor: c.reply, radius: 16, paddingX: 16, paddingY: 12 },
-      ToolUse: { backgroundColor: c.reply, radius: 10, paddingX: 10, paddingY: 4 },
+      UserMessage: { backgroundColor: c.mine, color: '#ffffff', radius: 16, paddingX: 14, paddingY: 10, ...g?.mine },
+      AssistantMessage: { backgroundColor: c.reply, radius: 16, paddingX: 16, paddingY: 12, ...g?.reply },
+      ToolUse: { backgroundColor: c.reply, radius: 10, paddingX: 10, paddingY: 4, ...g?.tool },
     },
   }
 }
