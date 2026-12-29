@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { ChatLine, Person, Photos, Room, Seen } from '../types'
+import type { ChatLine, Person, Photos, Private, Room, Seen } from '../types'
 
 const seenA = atom({ plugin: 'salon', key: 'seen' } as const, null as Seen | null)
 const photosA = atom({ plugin: 'salon', key: 'photos' } as const, {} as Photos)
@@ -9,6 +9,10 @@ const toldA = atom({ plugin: 'salon', key: 'told' } as const, '')
 const biosA = atom({ plugin: 'salon', key: 'bios' } as const, {} as Record<string, string>)
 // Le nom de la personne dont le profil est ouvert.
 const profileA = atom({ plugin: 'salon', key: 'profile' } as const, '')
+// Place au salon → clé publique ; nom → discussion privée ; le dernier message privé lu dans le chat.
+const keysA = atom({ plugin: 'salon', key: 'keys' } as const, {} as Record<string, string>)
+const threadsA = atom({ plugin: 'salon', key: 'threads' } as const, {} as Record<string, Private[]>)
+const seenPrivateA = atom({ plugin: 'salon', key: 'seenPrivate' } as const, null as Seen | null)
 const workingA = atom({ plugin: 'shared-session', key: 'working' } as const, null as { by: string } | null)
 const policyA = atom({ plugin: 'shared-session', key: 'policy' } as const, { approvals: 'edits' })
 const trustedA = atom({ plugin: 'shared-session', key: 'trusted' } as const, [] as { seat: string }[])
@@ -21,7 +25,11 @@ const MAX = 2000
 // Au plus autant d'anciens messages d'un coup, en rejoignant un salon.
 const CATCH_UP = 10
 // Les lignes que d'autres modules posent dans le chat ne sont pas des messages.
-const SIGNAL = /^(?:\u{1F3A4} Vocal \d|\u{1F3A8} Fond : |\u{1F5BC}\u{FE0F} Photo de profil · |\u{1FAAA} Bio · )/u
+const SIGNAL = /^(?:\u{1F3A4} Vocal \d|\u{1F3A8} Fond : |\u{1F5BC}\u{FE0F} Photo de profil · |\u{1FAAA} Bio · |\u{1F511} Clé · |\u{1F512} Privé · )/u
+const KEY = /^\u{1F511} Clé · ([A-Za-z0-9+/]{96})$/u
+const PRIVATE = /^\u{1F512} Privé · (\S{1,80}) · ([A-Za-z0-9+/=]{80,1900})$/u
+const PRIVATE_MAX = 1200
+const THREAD_MAX = 50
 const BIO = /^\u{1FAAA} Bio · ([\s\S]*)$/u
 const BIO_MAX = 160
 const PROFILE = 'salon-profil'
@@ -267,19 +275,111 @@ function beside(tree: any, name: string, f: Faces, el: any): any {
   )
 }
 
+// Le chiffrement se fait dans un script de Windows ; la clé secrète ne quitte jamais ce PC.
+type Sealed = { peer: string; sealed: string; mine: boolean }
+const to64 = (text: string) => btoa(String.fromCharCode(...new TextEncoder().encode(text)))
+const from64 = (text: string) => new TextDecoder().decode(Uint8Array.from(atob(text), c => c.charCodeAt(0)))
+async function secret($: EngineInterface, ask: { seal?: { peer: string; text: string }; open?: Sealed[] }) {
+  const ran = await $.process.run([...PS, `${$.plugin.root}/scripts/prive.ps1`, '-Dir', await folder($)], { stdin: JSON.stringify(ask), timeoutMs: 30_000 })
+  if (ran.exitCode !== 0) throw new Error('chiffrement impossible')
+  return JSON.parse(ran.stdout) as { key: string; sealed?: string; opened?: string[] }
+}
+
+const seatsOf = (p: Person) => [p.id, ...(p.seats ?? [])]
+// La clé de quelqu'un, par ses places au salon : le nom seul ne prouve rien.
+const keyOf = (p: Person, keys: Record<string, string>) => seatsOf(p).map(seat => keys[seat]).filter(Boolean).at(-1)
+
+let keyTold = { room: '', at: 0 }
+let reading: Promise<void> = Promise.resolve()
+function readPrivate($: EngineInterface) {
+  reading = reading
+    .then(async () => {
+      const room = await read($, roomA)
+      if (!room || (await $.session.info()).platform !== 'windows') return
+      const chat = await read($, chatA)
+      const people = await read($, peopleA)
+      const keys = { ...(await read($, keysA)) }
+      for (const line of chat) {
+        const key = KEY.exec(line.text)?.[1]
+        if (key) keys[line.seat] = key
+      }
+      if (JSON.stringify(keys) !== JSON.stringify(await read($, keysA))) await update($, keysA, () => keys)
+      // Ma clé est dite au salon, et redite quand elle est sortie de l'historique du chat.
+      const now = await $.clock.now()
+      if (!chat.some(line => line.seat === room.seat && KEY.test(line.text)) && (keyTold.room !== room.id || now - keyTold.at > 60_000)) {
+        keyTold = { room: room.id, at: now }
+        await post($, `\u{1F511} Clé · ${(await secret($, {})).key}`)
+      }
+      const seen = await read($, seenPrivateA)
+      const from = seen?.room === room.id ? seen.ts : 0
+      const me = people.find(p => isMe(p, room))
+      const my = new Set([room.seat, ...(me ? seatsOf(me) : [])])
+      const found: { name: string; ts: number; ask: Sealed }[] = []
+      let last = from
+      for (const line of chat) {
+        const parts = line.ts > from ? PRIVATE.exec(line.text) : null
+        if (!parts) continue
+        last = Math.max(last, line.ts)
+        const mine = my.has(line.seat)
+        if (!mine && !my.has(parts[1]!)) continue
+        const seat = mine ? parts[1]! : line.seat
+        const name = mine ? people.find(p => seatsOf(p).includes(seat))?.name : line.who
+        if (name && keys[seat]) found.push({ name, ts: line.ts, ask: { peer: keys[seat]!, sealed: parts[2]!, mine } })
+      }
+      if (last > from) await update($, seenPrivateA, () => ({ room: room.id, ts: last }))
+      if (!found.length) return
+      const opened = (await secret($, { open: found.map(f => f.ask) })).opened ?? []
+      const writers = new Set<string>()
+      const read_ = found.flatMap((f, i) => (opened[i] ? [{ name: f.name, line: { mine: f.ask.mine, text: tidy(from64(opened[i]!)), ts: f.ts } }] : []))
+      await update($, threadsA, all => {
+        const next = { ...all }
+        for (const { name, line } of read_) next[name] = [...(next[name] ?? []), line].slice(-THREAD_MAX)
+        return next
+      })
+      for (const { name, line } of read_) if (!line.mine) writers.add(name)
+      const nicks = await read($, namesA)
+      for (const name of writers) {
+        const who = Object.hasOwn(nicks, name) ? nicks[name] : name
+        await $.session.append({ message: { type: 'system', content: [{ type: 'text', text: `\u{1F512} ${who} t’a écrit en privé : clique sur sa photo pour lire et répondre.` }] } })
+      }
+    })
+    .catch(error => $.ui.log(`salon, privé : ${String((error as Error)?.message ?? error)}`, { to: 'debug' }))
+}
+
+// Chiffre pour une seule personne, puis pose le message illisible dans le chat du salon.
+async function sendPrivate($: EngineInterface, name: string, typed: string) {
+  try {
+    const text = tidy(typed)
+    if (!text) return
+    if (new TextEncoder().encode(text).length > PRIVATE_MAX) throw new Error('message trop long')
+    const people = (await read($, peopleA)).filter(p => p.name === name)
+    if (people.length !== 1) throw new Error(people.length ? 'deux personnes ont ce nom' : 'cette personne n’est plus là')
+    const keys = await read($, keysA)
+    const seat = seatsOf(people[0]!).filter(s => keys[s]).at(-1)
+    if (!seat) throw new Error('cette personne n’a pas encore les messages privés')
+    const { sealed } = await secret($, { seal: { peer: keys[seat]!, text: to64(text) } })
+    if (!sealed) throw new Error('chiffrement impossible')
+    const failed = await post($, `\u{1F512} Privé · ${seat} · ${sealed}`)
+    if (failed) throw new Error(failed)
+    $.ui.toast('Message privé envoyé')
+  } catch (error) {
+    $.ui.toast(`Message privé non envoyé : ${String((error as Error)?.message ?? error)}`)
+  }
+}
+
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     const started = await next(e)
     await $.command.register({ name: 'dm', description: 'Écrire aux autres dans la conversation, sans faire répondre Claude', argumentHint: '<message>', immediate: true })
     await $.command.register({ name: 'photo', description: 'Choisir ta photo de profil dans la session partagée', argumentHint: '[chemin de l’image | off]', immediate: true })
     await $.command.register({ name: 'profil', description: 'Voir ton profil, ou changer ta bio', argumentHint: '[ta bio | off]', immediate: true })
-    $.clock.after(0, () => (show($), sync($)))
+    $.clock.after(0, () => (show($), sync($), readPrivate($)))
     return started
   })
 
   on('state.set', { plugin: 'shared-session', key: 'chat' }, async ($, e, next) => {
     const set = await next(e)
-    $.clock.after(0, () => (show($), sync($)))
+    $.clock.after(0, () => (show($), sync($), readPrivate($)))
     return set
   })
 
@@ -331,6 +431,8 @@ export const register: Register = on => {
     const bio = (await read($, biosA))[name] ?? ''
     const me = isMe(person, room)
     const busy = (await read($, workingA))?.by === name
+    const thread = me ? [] : ((await read($, threadsA))[name] ?? [])
+    const reachable = !me && Boolean(keyOf(person, await read($, keysA)))
     return (
       <Box flexDirection="column" gap={1} alignItems="center" paddingY={1}>
         {photo && 'Svg' in el ? <el.Svg source={round(photo.jpeg, 128)} alt={`Photo de ${nick ?? name}`} width={128} height={128} /> : null}
@@ -352,7 +454,27 @@ export const register: Register = on => {
             />
             <Button key="photo" label="Changer ma photo" onPress={() => $.clock.after(0, () => void choose($, ''))} />
           </Box>
-        ) : null}
+        ) : (
+          <Box flexDirection="column" gap={1} width="100%">
+            <Text bold>{'\u{1F512} Messages privés'}</Text>
+            {thread.slice(-20).map(line => (
+              <Box key={`mp-${line.ts}`} justifyContent={line.mine ? 'flex-end' : 'flex-start'}>
+                <Text color={line.mine ? 'claude' : undefined}>{line.text}</Text>
+              </Box>
+            ))}
+            {reachable ? (
+              <Input
+                key={`dm-${thread.length}`}
+                placeholder={`Écrire à ${nick ?? name}`}
+                submitLabel="envoyer"
+                onSubmit={(text: string) => $.clock.after(0, () => void sendPrivate($, name, text))}
+              />
+            ) : (
+              <Text dimColor>Cette personne doit mettre à jour le module salon pour recevoir tes messages privés.</Text>
+            )}
+            <Text dimColor>Chiffrés : seuls vos deux PC peuvent les lire.</Text>
+          </Box>
+        )}
       </Box>
     )
   })

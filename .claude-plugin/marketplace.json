@@ -23,7 +23,7 @@
     {
       "name": "salon",
       "source": "./salon",
-      "description": "Se parler dans une session partagée sans faire répondre Claude : @nom, /dm, photos et profils"
+      "description": "Se parler dans une session partagée sans faire répondre Claude : @nom, /dm, photos, profils et messages privés"
     }
   ]
 }

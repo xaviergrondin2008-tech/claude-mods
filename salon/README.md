@@ -28,3 +28,12 @@ L'image est recadrée en carré et réduite à 96 × 96 avant l'envoi ; l'origin
 Le profil d'un invité affiche « Administrateur » quand l'hôte a réglé le partage pour ne plus valider ses demandes. Ce titre ne donne aucun droit.
 
 La bio est envoyée à chaque nouveau salon que tu rejoins, jusqu'à ce que tu l'effaces.
+
+## Messages privés (Windows)
+
+Ouvre le profil de quelqu'un : en bas, un champ permet de lui écrire en privé. Il reçoit une ligne 🔒 dans sa conversation, sans le texte, et lit le message en ouvrant ton profil.
+
+- Le texte est chiffré sur ton PC pour cette personne (ECDH P-256, AES-256-CBC, HMAC-SHA256). La clé secrète reste sur ton PC, protégée par ton compte Windows.
+- Le serveur et les autres participants voient qu'un message a été envoyé, à qui et quand, mais pas son contenu.
+- Les clés publiques passent par le serveur de partage et ne sont pas vérifiées entre personnes : ne t'en sers pas pour des secrets importants.
+- 1 200 octets par message. La discussion est gardée pendant la session, pas au-delà des 100 dernières lignes du chat.
