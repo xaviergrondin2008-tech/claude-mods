@@ -1,8 +1,11 @@
 import type { SceneName } from '../types'
+import { STORM } from './storm'
+
+type Bay = Exclude<SceneName, 'orage'>
 
 type Palette = { sky: string[]; sun: string[]; far: string; near: string; sea: string[]; glow: string; stars: number }
 
-const PALETTES: Record<SceneName, Palette> = {
+const PALETTES: Record<Bay, Palette> = {
   coucher: { sky: ['#1a0b33', '#4a1458', '#b52d6f', '#ff8a5c'], sun: ['#ffe08a', '#ff5f8f'], far: '#5c1c5e', near: '#1d0a2e', sea: ['#7a2468', '#160825'], glow: '#ffb38a', stars: 26 },
   nuit: { sky: ['#050816', '#0b1430', '#152550', '#27407a'], sun: ['#f4f7ff', '#b9c9f2'], far: '#121d42', near: '#060a1c', sea: ['#1a2c5c', '#050816'], glow: '#9fc0ff', stars: 60 },
 }
@@ -33,7 +36,7 @@ function palm(x: number, y: number, size: number, fill: string, cls: string): st
   return `<g transform="translate(${x} ${y}) scale(${size})" fill="${fill}"><path d="M-9 420C-2 270 -22 130 -4 0H7C-6 130 18 270 13 420Z"/><g class="${cls}">${leaves}</g></g>`
 }
 
-function build(name: SceneName): string {
+function build(name: Bay): string {
   const p = PALETTES[name]
   const next = draw(77)
   let stars = ''
@@ -57,4 +60,4 @@ function build(name: SceneName): string {
     .join('')}</linearGradient><linearGradient id="u" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${p.sun[0]}"/><stop offset="1" stop-color="${p.sun[1]}"/></linearGradient><linearGradient id="e" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${p.sea[0]}"/><stop offset="1" stop-color="${p.sea[1]}"/></linearGradient><radialGradient id="g"><stop offset="0" stop-color="${p.glow}" stop-opacity="0.55"/><stop offset="1" stop-color="${p.glow}" stop-opacity="0"/></radialGradient></defs><style>.t{animation:t 7s ease-in-out infinite alternate}.w{animation:w 14s ease-in-out infinite alternate}.a{animation:a 11s ease-in-out infinite alternate}@keyframes t{to{opacity:.35}}@keyframes w{to{transform:translateX(26px)}}@keyframes a{to{transform:rotate(2.5deg)}}</style><rect width="1600" height="640" fill="url(#s)"/><g fill="#ffffff" opacity="0.8">${stars}</g><circle cx="800" cy="${cy}" r="${r * 2.1}" fill="url(#g)"/><circle cx="800" cy="${cy}" r="${r}" fill="url(#u)"/>${bands}${skyline(11, 500, 90, p.far, null)}${skyline(29, 545, 70, p.near, p.glow)}<rect y="638" width="1600" height="262" fill="url(#e)"/><g fill="${p.glow}" opacity="0.5">${waves}</g>${palm(150, 470, 1.15, p.near, 'a')}${palm(300, 600, 0.8, p.near, 'a')}${palm(1470, 490, 1.1, p.near, 'a')}</svg>`
 }
 
-export const SCENES: Record<SceneName, string> = { coucher: build('coucher'), nuit: build('nuit') }
+export const SCENES: Record<SceneName, string> = { coucher: build('coucher'), nuit: build('nuit'), orage: STORM }

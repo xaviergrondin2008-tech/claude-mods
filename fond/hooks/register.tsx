@@ -13,7 +13,15 @@ const roomA = atom({ plugin: 'shared-session', key: 'room' } as const, null)
 const chatA = atom({ plugin: 'shared-session', key: 'chat' } as const, [])
 
 // Le choix voyage dans le chat du salon : qui rejoint plus tard le reçoit aussi.
-const MARK = /^\u{1F3A8} Fond : (coucher|nuit|off)$/u
+const MARK = /^\u{1F3A8} Fond : (coucher|nuit|orage|off)$/u
+
+const ORDER: SceneName[] = ['coucher', 'nuit', 'orage']
+const isScene = (name: string): name is SceneName => (ORDER as string[]).includes(name)
+const ALTS: Record<SceneName, string> = {
+  coucher: 'Un coucher de soleil sur une baie avec des palmiers',
+  nuit: 'Une baie la nuit, sous la lune',
+  orage: 'Un orage violet au-dessus d’une ville, avec des éclairs blancs',
+}
 
 const LOOKS = {
   coucher: makeColors({
@@ -28,11 +36,18 @@ const LOOKS = {
     roles: { accent: '#7fb0ff', danger: '#ff7b7b', success: '#5fd3a4', warning: '#f0be62', pro: '#b0a4ff' },
     dark: { gray: { anchors: { 'surface-0': '#080d1e', 'surface-1': '#0e1529', 'surface-2': '#141d35', 'surface-3': '#1a2440', 'text-primary': '#f0f5ff', 'text-secondary': '#c9d5ee', 'text-muted': '#a0afcd' } } },
   }),
+  orage: makeColors({
+    label: 'Orage violet',
+    only: 'dark',
+    roles: { accent: '#b98aff', danger: '#ff7b93', success: '#6fd8ae', warning: '#f0c26a', pro: '#d3b8ff' },
+    dark: { gray: { anchors: { 'surface-0': '#07040c', 'surface-1': '#0e0818', 'surface-2': '#150c24', 'surface-3': '#1d1130', 'text-primary': '#ffffff', 'text-secondary': '#ddd0f2', 'text-muted': '#b3a3cc' } } },
+  }),
 }
 const BUBBLES = {
   coucher: { mine: '#5a1f58', reply: '#170b26f0', tint: '#170b26' },
   nuit: { mine: '#1f3a75', reply: '#080d1ef0', tint: '#080d1e' },
-}
+  orage: { mine: '#5b21b6', reply: '#07040cf0', tint: '#07040c' },
+} as const
 
 function lookOf(name: SceneName): ThemeSetArgs {
   const c = BUBBLES[name]
@@ -95,7 +110,7 @@ async function told($: EngineInterface, choice: SceneName | 'off'): Promise<stri
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     const started = await next(e)
-    await $.command.register({ name: 'fond', description: 'Fond d’écran : /fond coucher, /fond nuit, /fond off' })
+    await $.command.register({ name: 'fond', description: 'Fond d’écran : /fond coucher, /fond nuit, /fond orage, /fond off' })
     const kept = await read($, sceneA)
     if (kept) await wear($, kept)
     const chat = await read($, chatA)
@@ -119,8 +134,8 @@ export const register: Register = on => {
       return { text: `Fond retiré.${await told($, 'off')}` }
     }
     const now = await read($, sceneA)
-    const name: SceneName | null = asked === 'coucher' || asked === 'nuit' ? asked : asked === '' ? (now === 'coucher' ? 'nuit' : 'coucher') : null
-    if (!name) return { text: 'Choix possibles : /fond coucher, /fond nuit, /fond off' }
+    const name: SceneName | null = isScene(asked) ? asked : asked === '' ? (ORDER[(ORDER.indexOf(now as SceneName) + 1) % ORDER.length] ?? 'coucher') : null
+    if (!name) return { text: 'Choix possibles : /fond coucher, /fond nuit, /fond orage, /fond off' }
     await update($, sceneA, () => name)
     const set = await wear($, name)
     const sent = await told($, name)
@@ -130,8 +145,8 @@ export const register: Register = on => {
   on('ui.render', { component: 'Backdrop' }, ($, e, next) => {
     if (e.surface !== 'desktop' && e.surface !== 'mobile') return next(e)
     const scene = e.props.scene
-    if (scene !== 'coucher' && scene !== 'nuit') return next(e)
+    if (!isScene(scene)) return next(e)
     const { Svg } = $.ui.resolve(e)
-    return <Svg source={SCENES[scene]} alt={scene === 'nuit' ? 'Une baie la nuit, sous la lune' : 'Un coucher de soleil sur une baie avec des palmiers'} />
+    return <Svg source={SCENES[scene]} alt={ALTS[scene]} />
   })
 }

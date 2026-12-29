@@ -1,4 +1,4 @@
-export type SceneName = 'coucher' | 'nuit'
+export type SceneName = 'coucher' | 'nuit' | 'orage'
 export type Room = { server: string; id: string; token: string }
 export type ChatLine = { ts: number; text: string }
 
