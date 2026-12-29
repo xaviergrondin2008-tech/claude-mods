@@ -2,7 +2,7 @@ import type { Private } from '../types'
 
 // La discussion privée, dessinée d'un bloc : fond lumineux, bulles de verre, photos.
 // Tout texte passe par `esc` ; rien ici ne parle à l'extérieur.
-export type Scene = { name: string; under: string; online: boolean; bio: string; busy: boolean; photo: string; thread: Private[] | null; now: number; minis?: Record<string, string>; note?: string; tall?: boolean; cards?: boolean }
+export type Scene = { name: string; under: string; online: boolean; bio: string; busy: boolean; photo: string; thread: Private[] | null; now: number; minis?: Record<string, string>; note?: string; tall?: boolean; cards?: boolean; newer?: boolean }
 
 const W = 400
 const PAD = 16
@@ -129,11 +129,22 @@ function sound(id: string, x: number, y: number, seconds: number, wave: string, 
   return `<circle cx="${x + 26}" cy="${y + 26}" r="16" fill="#fff"/><g fill="#4a32c4">${icon}</g>${fill}<text x="${x + VOICE_W - 14}" y="${y + 30.5}" font-size="12" fill="#fff" text-anchor="end">${time(seconds)}</text>`
 }
 export const voiceCard = (s: Spot, playing: boolean) => svg(s.w, s.h, `<g ${FONT}>${sound('lu', 0, 0, s.line.voice!.seconds, s.line.voice!.wave, playing)}</g>`)
+// Les pastilles pour remonter ou redescendre dans l'historique.
+export type Link = { key: 'older' | 'newer'; label: string; x: number; y: number; w: number; h: number }
+const pill = (label: string, x: number, y: number, w: number) => `<rect x="${x + 0.5}" y="${y + 0.5}" width="${w - 1}" height="27" rx="13.5" fill="#5b45c9" stroke="#fff" stroke-opacity=".4"/><text x="${x + w / 2}" y="${y + 18.5}" font-size="12" fill="#fff" text-anchor="middle">${label}</text>`
+export const linkCard = (l: Link) => svg(l.w, l.h, `<g ${FONT}>${pill(l.label, 0, 0, l.w)}</g>`)
 export const CROSS = svg(24, 24, '<circle cx="12" cy="12" r="11" fill="#e5484d" stroke="#fff" stroke-opacity=".6"/><path d="M8 8l8 8M16 8l-8 8" stroke="#fff" stroke-width="2" stroke-linecap="round"/>')
 
-export function discussion(s: Scene): { source: string; width: number; height: number; dock: number; spots: Spot[] } {
+export function discussion(s: Scene): { source: string; width: number; height: number; dock: number; spots: Spot[]; links: Link[]; shown: number } {
   const out: string[] = []
   const spots: Spot[] = []
+  const links: Link[] = []
+  let count = 0
+  const addLink = (key: Link['key'], label: string, y: number) => {
+    const w = 200
+    links.push({ key, label, x: (W - w) / 2, y, w, h: 28 })
+    out.push(pill(label, (W - w) / 2, y, w))
+  }
   const pictures: { at: number; id: string; x: number; y: number; w: number; h: number }[] = []
   // L'en-tête : une plaque de verre avec la photo, le nom et l'état.
   const bio = s.bio ? wrap(s.bio, 250).slice(0, 4) : []
@@ -153,6 +164,11 @@ export function discussion(s: Scene): { source: string; width: number; height: n
       spent += esc(line.text).length + 700
       if (shown.length && (spent > BUDGET || shown.length >= 30)) break
       shown.unshift(line)
+    }
+    count = shown.length
+    if (count < s.thread.length) {
+      addLink('older', '↑ Messages plus anciens', y)
+      y += 40
     }
     if (!shown.length) {
       out.push(`<text x="${W / 2}" y="${y + 52}" font-size="34" text-anchor="middle">👋</text><text x="${W / 2}" y="${y + 84}" font-size="14" text-anchor="middle" fill-opacity=".85">Écris le premier message</text>`)
@@ -209,6 +225,10 @@ export function discussion(s: Scene): { source: string; width: number; height: n
       }
     })
   }
+  if (s.newer) {
+    addLink('newer', '↓ Revenir aux derniers', Math.ceil(y))
+    y = Math.ceil(y) + 40
+  }
   if (s.note) {
     out.push(`<text x="${W / 2}" y="${Math.ceil(y) + 8}" font-size="11" text-anchor="middle" fill-opacity=".7">${esc(s.note)}</text>`)
     y += 10
@@ -240,5 +260,5 @@ export function discussion(s: Scene): { source: string; width: number; height: n
     `<linearGradient id="edge" x2=".5" y2="1"><stop stop-color="#fff" stop-opacity=".65"/><stop offset=".5" stop-color="#fff" stop-opacity=".12"/><stop offset="1" stop-color="#fff" stop-opacity=".32"/></linearGradient>` +
     `<clipPath id="cadre"><rect width="${W}" height="${height}" rx="28"/></clipPath>${halo.map(h => h[0]).join('')}${picture}</defs>` +
     `<g clip-path="url(#cadre)"><rect width="${W}" height="${height}" fill="url(#fond)"/>${halo.map(h => h[1]).join('')}<g fill="#fff" ${FONT}>${out.join('')}</g></g></svg>`
-  return { source, width: W, height, dock, spots }
+  return { source, width: W, height, dock, spots, links, shown: count }
 }

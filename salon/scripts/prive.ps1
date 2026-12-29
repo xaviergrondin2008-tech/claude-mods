@@ -34,7 +34,7 @@ function Get-Tag($keys, [string]$from, [string]$to, [byte[]]$body) { , (Get-Mac 
 
 # Les photos : meme chiffrement, avec une signature a part pour qu'une photo ne passe pas pour un message.
 # Seuls des noms de fichiers sont donnes, toujours dans le dossier du module.
-function Get-Place([string]$name) { if ($name -notmatch '^[a-z0-9-]{1,80}\.(jpg|wav|bin)$') { throw 'nom' }; Join-Path $Dir $name }
+function Get-Place([string]$name) { if ($name -notmatch '^[a-z0-9-]{1,80}\.(jpg|wav|txt|bin)$') { throw 'nom' }; Join-Path $Dir $name }
 function Get-FileTag($keys, [string]$from, [string]$to, [byte[]]$all, [int]$length) {
   $h = New-Object System.Security.Cryptography.HMACSHA256 (, $keys.mac)
   try {
@@ -81,7 +81,26 @@ if ($ask.openFile) {
     $aes.Key = $keys.enc
     $aes.IV = [byte[]]$all[0..15]
     [IO.File]::WriteAllBytes((Get-Place $f.out), $aes.CreateDecryptor().TransformFinalBlock($all, 16, $length - 16))
-  } finally { Remove-Item -LiteralPath $in -Force -ErrorAction SilentlyContinue }
+    if (-not $f.keep) { Remove-Item -LiteralPath $in -Force -ErrorAction SilentlyContinue }
+  } catch { Remove-Item -LiteralPath $in -Force -ErrorAction SilentlyContinue; throw }
+}
+# L'historique : un seul fichier, protege par le compte Windows comme la cle.
+if ($ask.history) {
+  $past = Join-Path $Dir 'historique.bin'
+  if ($ask.history.save) {
+    $new = "$past.nouveau"
+    [IO.File]::WriteAllBytes($new, [System.Security.Cryptography.ProtectedData]::Protect([Convert]::FromBase64String($ask.history.save), $null, $scope))
+    if (Test-Path -LiteralPath $past) { [IO.File]::Replace($new, $past, [NullString]::Value) } else { [IO.File]::Move($new, $past) }
+    # Les photos et vocaux gardes, toujours chiffres : 300 Mo au plus, les plus recents.
+    $sum = 0
+    Get-ChildItem -LiteralPath $Dir -Filter 'garde-*.bin' | Sort-Object LastWriteTime -Descending | ForEach-Object { $sum += $_.Length; if ($sum -gt 300MB) { Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue } }
+  } else {
+    $out.history = ''
+    if (Test-Path -LiteralPath $past) {
+      try { $out.history = [Convert]::ToBase64String([System.Security.Cryptography.ProtectedData]::Unprotect([IO.File]::ReadAllBytes($past), $null, $scope)) }
+      catch { Move-Item -LiteralPath $past -Destination "$past.illisible" -Force }
+    }
+  }
 }
 if ($ask.seal) {
   $keys = Get-Keys $ask.seal.peer

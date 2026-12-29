@@ -36,7 +36,7 @@ Ouvre le profil de quelqu'un : en bas, un champ permet de lui écrire en privé.
 - Le texte est chiffré sur ton PC pour cette personne (ECDH P-256, AES-256-CBC, HMAC-SHA256). La clé secrète reste sur ton PC, protégée par ton compte Windows.
 - Le serveur et les autres participants voient qu'un message a été envoyé, à qui et quand, mais pas son contenu.
 - Les clés publiques passent par le serveur de partage et ne sont pas vérifiées entre personnes : ne t'en sers pas pour des secrets importants.
-- 1 200 octets par message. La discussion est gardée pendant la session, pas au-delà des 100 dernières lignes du chat.
+- 1 200 octets par message. Les 300 derniers messages de chaque discussion sont gardés sur ton PC, chiffrés avec ton compte Windows, et reviennent à chaque session avec la même personne. Si un des deux PC a perdu l’historique, l’autre le lui renvoie, chiffré. Les photos et vocaux sont gardés chiffrés eux aussi, 300 Mo au plus.
 - La discussion est dessinée en bulles de verre. « Copier » la montre en texte simple, pour copier un message ou un lien.
 - « 📷 Photo » envoie une image (JPG, PNG, BMP ou GIF, sans animation). Elle est recopiée en JPEG de 2 000 pixels au plus, sans position ni autres informations cachées, puis chiffrée. Un clic sur une photo l’ouvre en grand ; « Télécharger » la range dans Téléchargements et l’ouvre.
 - « Supprimer » montre une croix à côté de chaque message. Tes messages s’effacent des deux côtés, ceux de l’autre chez toi seulement. Le serveur garde la version chiffrée, et une photo déjà téléchargée reste sur le PC.

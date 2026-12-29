@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import { CROSS, discussion, large, shot, voiceCard } from './discussion'
+import { CROSS, discussion, large, linkCard, shot, voiceCard } from './discussion'
 import type { ChatLine, Mic, Person, Photos, Private, PrivatePhoto, PrivateVoice, Room, Seen, View } from '../types'
 
 const seenA = atom({ plugin: 'salon', key: 'seen' } as const, null as Seen | null)
@@ -10,10 +10,10 @@ const toldA = atom({ plugin: 'salon', key: 'told' } as const, '')
 const biosA = atom({ plugin: 'salon', key: 'bios' } as const, {} as Record<string, string>)
 // Le nom de la personne dont le profil est ouvert.
 const profileA = atom({ plugin: 'salon', key: 'profile' } as const, '')
-// Place au salon → clé publique ; nom → discussion privée ; le dernier message privé lu dans le chat.
+// Place au salon → clé publique ; nom → discussion privée ; combien de messages récents sont passés en remontant.
 const keysA = atom({ plugin: 'salon', key: 'keys' } as const, {} as Record<string, string>)
 const threadsA = atom({ plugin: 'salon', key: 'threads' } as const, {} as Record<string, Private[]>)
-const seenPrivateA = atom({ plugin: 'salon', key: 'seenPrivate' } as const, null as Seen | null)
+const backA = atom({ plugin: 'salon', key: 'back' } as const, 0)
 // Fichier de la miniature au salon → l'image, déchiffrée (JPEG, base64).
 const minisA = atom({ plugin: 'salon', key: 'minis' } as const, {} as Record<string, string>)
 // Le micro, le vocal en écoute, et la rangée d'emojis.
@@ -42,7 +42,7 @@ const SIGNAL = /^(?:\u{1F3A4} Vocal \d|\u{1F3A8} Fond : |\u{1F5BC}\u{FE0F} Photo
 const KEY = /^\u{1F511} Clé · ([A-Za-z0-9+/]{96})$/u
 const PRIVATE = /^\u{1F512} Privé · (\S{1,80}) · ([A-Za-z0-9+/=]{80,1900})$/u
 const PRIVATE_MAX = 1200
-const THREAD_MAX = 50
+const THREAD_MAX = 300
 const BIO = /^\u{1FAAA} Bio · ([\s\S]*)$/u
 const BIO_MAX = 160
 const PROFILE = 'salon-profil'
@@ -204,6 +204,7 @@ async function openProfile($: EngineInterface, name: string) {
   await update($, profileA, () => name)
   await update($, eraseA, () => false)
   await update($, emojiA, () => false)
+  await update($, backA, () => 0)
   if (before !== name) await stopMic($, false)
   await opened
 }
@@ -295,11 +296,18 @@ function beside(tree: any, name: string, f: Faces, el: any): any {
 // Le chiffrement se fait dans un script de Windows ; la clé secrète ne quitte jamais ce PC.
 type Sealed = { peer: string; sealed: string; mine: boolean }
 const to64 = (text: string) => btoa(String.fromCharCode(...new TextEncoder().encode(text)))
+// Par morceaux : l'historique est trop long pour un seul appel.
+function big64(text: string): string {
+  const bytes = new TextEncoder().encode(text)
+  let raw = ''
+  for (let i = 0; i < bytes.length; i += 8192) raw += String.fromCharCode(...bytes.subarray(i, i + 8192))
+  return btoa(raw)
+}
 const from64 = (text: string) => new TextDecoder().decode(Uint8Array.from(atob(text), c => c.charCodeAt(0)))
-async function secret($: EngineInterface, ask: { seal?: { peer: string; text: string }; open?: Sealed[]; sealFiles?: { peer: string; in: string; out: string }[]; openFile?: { peer: string; mine: boolean; in: string; out: string } }) {
+async function secret($: EngineInterface, ask: { seal?: { peer: string; text: string }; open?: Sealed[]; sealFiles?: { peer: string; in: string; out: string }[]; openFile?: { peer: string; mine: boolean; in: string; out: string; keep?: boolean }; history?: { load?: true; save?: string } }) {
   const ran = await $.process.run([...PS, `${$.plugin.root}/scripts/prive.ps1`, '-Dir', await folder($)], { stdin: JSON.stringify(ask), timeoutMs: 30_000 })
   if (ran.exitCode !== 0) throw new Error('chiffrement impossible')
-  return JSON.parse(ran.stdout) as { key: string; sealed?: string; opened?: string[] }
+  return JSON.parse(ran.stdout) as { key: string; sealed?: string; opened?: string[]; history?: string }
 }
 
 const seatsOf = (p: Person) => [p.id, ...(p.seats ?? [])]
@@ -328,14 +336,27 @@ function readLine(text: string, peer: string): { text: string; photo?: PrivatePh
   return { text: '\u{1F4F7} Photo', photo: { peer, mini, full, w: Number(w), h: Number(h) } }
 }
 
-// Prend un fichier chiffré du salon et le déchiffre dans le dossier du module.
-async function fetchPhoto($: EngineInterface, id: string, from: { peer: string }, mine: boolean, max: number, kind = 'jpg'): Promise<string> {
+const kept = (id: string) => `garde-${id.slice(0, 40)}.bin`
+// Garde un fichier du salon sur ce PC, tel quel : chiffré. Il survit ainsi à la fin du partage.
+async function keepFile($: EngineInterface, id: string, max: number) {
+  const path = `${await folder($)}/${kept(id)}`
+  if (await $.fs.exists(path)) return
   const room = await read($, roomA)
   if (!room) throw new Error('la conversation n’est plus partagée')
+  await files($, room, `files/${id}`, [`output = ${quoted(`${path}.part`)}`, `max-filesize = ${max}`], 120)
+  await $.fs.rename(`${path}.part`, path)
+}
+
+// Déchiffre un fichier gardé, le temps de s'en servir.
+async function fetchPhoto($: EngineInterface, id: string, from: { peer: string }, mine: boolean, max: number, kind = 'jpg'): Promise<string> {
+  await keepFile($, id, max)
   const name = `recu-${id.slice(0, 32)}`
-  await files($, room, `files/${id}`, [`output = ${quoted(`${await folder($)}/${name}.bin`)}`, `max-filesize = ${max}`], 120)
-  await secret($, { openFile: { peer: from.peer, mine, in: `${name}.bin`, out: `${name}.${kind}` } })
+  await secret($, { openFile: { peer: from.peer, mine, in: kept(id), out: `${name}.${kind}`, keep: true } })
   return `${name}.${kind}`
+}
+
+async function dropFiles($: EngineInterface, lines: Private[]) {
+  for (const id of lines.flatMap(l => [l.photo?.mini, l.photo?.full, l.voice?.file])) if (id) await $.fs.remove(`${await folder($)}/${kept(id)}`).catch(() => {})
 }
 
 // Les miniatures des dernières photos ; une qui échoue est retentée deux fois, pas plus.
@@ -343,7 +364,7 @@ const tries = new Map<string, number>()
 let loading: Promise<void> = Promise.resolve()
 // À part de la lecture : une photo lente ne retarde pas les messages.
 function showMinis($: EngineInterface) {
-  loading = loading.then(() => loadMinis($)).catch(error => $.ui.log(`salon, miniatures : ${String((error as Error)?.message ?? error)}`, { to: 'debug' }))
+  loading = loading.then(() => loadMinis($)).then(() => keepAhead($)).catch(error => $.ui.log(`salon, miniatures : ${String((error as Error)?.message ?? error)}`, { to: 'debug' }))
 }
 async function loadMinis($: EngineInterface) {
   const photos = Object.values(await read($, threadsA)).flat().filter(line => line.photo).sort((a, b) => a.ts - b.ts).slice(-MINIS)
@@ -359,6 +380,19 @@ async function loadMinis($: EngineInterface) {
     } catch (error) {
       $.ui.log(`salon, miniature : ${String((error as Error)?.message ?? error)}`, { to: 'debug' })
     }
+  }
+}
+
+// Les photos entières et les vocaux récents, gardés d'avance.
+const KEEP_AHEAD = 40
+async function keepAhead($: EngineInterface) {
+  const lines = Object.values(await read($, threadsA)).flat().filter(l => l.photo || l.voice).sort((a, b) => a.ts - b.ts).slice(-KEEP_AHEAD)
+  for (const line of lines) {
+    const [id, max] = line.photo ? [line.photo.full, FULL_MAX] : [line.voice!.file, VOICE_FILE_MAX]
+    const tried = tries.get(id) ?? 0
+    if (tried > 2) continue
+    tries.set(id, tried + 1)
+    await keepFile($, id, max).then(() => tries.set(id, 9)).catch(() => {})
   }
 }
 
@@ -379,9 +413,102 @@ async function erase($: EngineInterface, name: string, line: Private) {
     if (line.mine) await deliver($, await recipient($, name), `\u{1F5D1}\u{FE0F} Supprimé · ${id}`)
     await $.store.set('hidden', [...(await hiddenHere($)).filter(old => old !== id), id].slice(-HIDDEN_MAX))
     await update($, threadsA, all => ({ ...all, [name]: (all[name] ?? []).filter(l => l.id !== id) }))
+    await dropFiles($, [line])
+    remember($)
     $.ui.toast(line.mine ? 'Message supprimé pour vous deux' : 'Message supprimé chez toi')
   } catch (error) {
     $.ui.toast(`Message non supprimé : ${String((error as Error)?.message ?? error)}`)
+  }
+}
+
+// L'historique gardé sur ce PC, par clé de l'autre personne : elle ne change pas d'une session à l'autre.
+type Past = Record<string, Private[]>
+const HISTORY_CHARS = 500_000
+const ASK_PAST = '\u{1F501} Historique ?'
+const PAST = /^\u{1F501} Historique · fichier:([0-9a-f]{64})$/u
+let past: Past | null = null
+let myKey = ''
+const done = new Set<string>()
+const answered = new Set<string>()
+const asked = new Set<string>()
+
+const isText = (value: unknown, form: RegExp) => typeof value === 'string' && form.test(value)
+const HEX = /^[0-9a-f]{64}$/
+// Une ligne lue dans un fichier : seules les formes connues passent.
+function asLine(value: any, peer: string): Private[] {
+  if (!value || typeof value !== 'object' || typeof value.mine !== 'boolean' || typeof value.text !== 'string' || value.text.length > 4000 || !Number.isFinite(value.ts) || !isText(value.id, /^[A-Za-z0-9+/]{22}$/)) return []
+  const { photo: p, voice: v } = value
+  const photo = p && isText(p.mini, HEX) && isText(p.full, HEX) && Number.isInteger(p.w) && Number.isInteger(p.h) && p.w > 0 && p.h > 0 && p.w < 1000 && p.h < 1000 ? { peer, mini: p.mini, full: p.full, w: p.w, h: p.h } : undefined
+  const voice = v && isText(v.file, HEX) && isText(v.wave, /^\d{28}$/) && Number.isInteger(v.seconds) && v.seconds > 0 && v.seconds < 1000 ? { peer, file: v.file, seconds: v.seconds, wave: v.wave } : undefined
+  return [{ mine: value.mine, text: tidy(value.text), ts: value.ts, id: value.id, ...(photo ? { photo } : {}), ...(voice ? { voice } : {}) }]
+}
+const linesOf = (value: unknown, peer: string) => (Array.isArray(value) ? value.slice(-THREAD_MAX).flatMap(line => asLine(line, peer)) : [])
+
+function union(a: Private[], b: Private[], hidden: Set<string>): Private[] {
+  const seen = new Set<string>()
+  return [...a, ...b].filter(l => !l.id || (!hidden.has(l.id) && !seen.has(l.id) && seen.add(l.id))).sort((x, y) => x.ts - y.ts).slice(-THREAD_MAX)
+}
+
+async function loadPast($: EngineInterface): Promise<Past> {
+  const got = await secret($, { history: { load: true } })
+  myKey = got.key
+  const raw = got.history ? (JSON.parse(from64(got.history)) as Record<string, unknown>) : {}
+  return Object.fromEntries(Object.entries(raw).filter(([peer]) => /^[A-Za-z0-9+/]{96}$/.test(peer)).map(([peer, lines]) => [peer, linesOf(lines, peer)]))
+}
+
+const others = async ($: EngineInterface, room: Room) => {
+  const keys = await read($, keysA)
+  return (await read($, peopleA)).filter(p => !isMe(p, room)).flatMap(p => { const peer = keyOf(p, keys); return peer && peer !== myKey ? [{ name: p.name, peer }] : [] })
+}
+
+// Écrit l'historique, une écriture à la fois ; ce qu'une autre session d'ici a gardé reste.
+let saving: Promise<void> = Promise.resolve()
+let queued = false
+function remember($: EngineInterface) {
+  if (queued) return
+  queued = true
+  saving = saving
+    .then(async () => {
+      queued = false
+      const room = await read($, roomA)
+      if (!room || !past) return
+      const hidden = new Set(await hiddenHere($))
+      const next: Past = Object.fromEntries(Object.entries({ ...past, ...(await loadPast($)) }).map(([peer, lines]) => [peer, union(lines, [], hidden)]))
+      const threads = await read($, threadsA)
+      for (const { name, peer } of await others($, room)) if (threads[name]) next[peer] = union((threads[name] ?? []).filter(l => l.id), next[peer] ?? [], hidden)
+      let text = JSON.stringify(next)
+      while (text.length > HISTORY_CHARS) {
+        const longest = Object.keys(next).sort((a, b) => next[b]!.length - next[a]!.length)[0]!
+        next[longest] = next[longest]!.slice(Math.ceil(next[longest]!.length / 4))
+        text = JSON.stringify(next)
+      }
+      past = next
+      await secret($, { history: { save: big64(text) } })
+    })
+    .catch(error => $.ui.log(`salon, historique : ${String((error as Error)?.message ?? error)}`, { to: 'debug' }))
+}
+
+// Envoie à l'autre votre discussion à deux, chiffrée pour lui, quand son PC l'a perdue.
+async function givePast($: EngineInterface, name: string) {
+  const lines = ((await read($, threadsA))[name] ?? []).filter(l => l.id)
+  const room = await read($, roomA)
+  if (!lines.length || !room) return
+  const to = await recipient($, name)
+  await $.fs.write(`${await folder($)}/envoi-histo.txt`, JSON.stringify(lines))
+  await secret($, { sealFiles: [{ peer: to.peer, in: 'envoi-histo.txt', out: 'envoi-histo.bin' }] })
+  await deliver($, to, `\u{1F501} Historique · fichier:${await upload($, room, 'envoi-histo.bin')}`)
+}
+
+async function takePast($: EngineInterface, name: string, peer: string, id: string) {
+  const path = `${await folder($)}/${await fetchPhoto($, id, { peer }, false, FULL_MAX, 'txt')}`
+  try {
+    // Ce qui est à moi pour l'autre est à lui pour moi.
+    const lines = linesOf(JSON.parse(await $.fs.read(path)), peer).map(l => ({ ...l, mine: !l.mine }))
+    const hidden = new Set(await hiddenHere($))
+    await update($, threadsA, all => ({ ...all, [name]: union(all[name] ?? [], lines, hidden) }))
+  } finally {
+    await $.fs.remove(path).catch(() => {})
+    await $.fs.remove(`${await folder($)}/${kept(id)}`).catch(() => {})
   }
 }
 
@@ -392,6 +519,7 @@ function readPrivate($: EngineInterface) {
     .then(async () => {
       const room = await read($, roomA)
       if (!room || (await $.session.info()).platform !== 'windows') return
+      past ??= await loadPast($)
       const chat = await read($, chatA)
       await nameOld($, chat)
       const people = await read($, peopleA)
@@ -405,41 +533,59 @@ function readPrivate($: EngineInterface) {
       const now = await $.clock.now()
       if (!chat.some(line => line.seat === room.seat && KEY.test(line.text)) && (keyTold.room !== room.id || now - keyTold.at > 60_000)) {
         keyTold = { room: room.id, at: now }
-        await post($, `\u{1F511} Clé · ${(await secret($, {})).key}`)
+        await post($, `\u{1F511} Clé · ${myKey}`)
       }
-      const seen = await read($, seenPrivateA)
-      const from = seen?.room === room.id ? seen.ts : 0
+      const hidden = new Set(await hiddenHere($))
+      const known = await others($, room)
+      const nameOf = new Map(known.map(o => [o.peer, o.name]))
+      // Ce que ce PC avait gardé revient dès que la personne est là.
+      const had = await read($, threadsA)
+      const before = JSON.stringify(had)
+      await update($, threadsA, all => {
+        const next = { ...all }
+        for (const { name, peer } of known) if (past?.[peer]?.length) next[name] = union(next[name] ?? [], past[peer]!, hidden)
+        return JSON.stringify(next) === before ? all : next
+      })
+      const here = new Set([...hidden, ...done, ...Object.values(await read($, threadsA)).flat().flatMap(l => l.id ?? [])])
       const me = people.find(p => isMe(p, room))
-      const my = new Set([room.seat, ...(me ? seatsOf(me) : [])])
-      const found: { name: string; ts: number; ask: Sealed }[] = []
-      let last = from
+      // Une reconnexion donne une nouvelle place : les anciennes se reconnaissent à la clé.
+      const my = new Set([room.seat, ...(me ? seatsOf(me) : []), ...Object.keys(keys).filter(seat => keys[seat] === myKey)])
+      const found: { name: string; ts: number; id: string; ask: Sealed }[] = []
       for (const line of chat) {
-        const parts = line.ts > from ? PRIVATE.exec(line.text) : null
-        if (!parts) continue
-        last = Math.max(last, line.ts)
+        const parts = PRIVATE.exec(line.text)
+        const id = parts?.[2]!.slice(0, ID)
+        if (!parts || !id || here.has(id)) continue
         const mine = my.has(line.seat)
         if (!mine && !my.has(parts[1]!)) continue
         const seat = mine ? parts[1]! : line.seat
-        const name = mine ? people.find(p => seatsOf(p).includes(seat))?.name : line.who
-        if (name && keys[seat]) found.push({ name, ts: line.ts, ask: { peer: keys[seat]!, sealed: parts[2]!, mine } })
+        const peer = keys[seat]
+        // Clé ou personne pas encore connue : le message attend, il n'est pas perdu.
+        const name = peer && (nameOf.get(peer) ?? (mine ? people.find(p => seatsOf(p).includes(seat))?.name : line.who))
+        if (peer && name) found.push({ name, ts: line.ts, id, ask: { peer, sealed: parts[2]!, mine } })
       }
-      if (last > from) await update($, seenPrivateA, () => ({ room: room.id, ts: last }))
-      if (!found.length) return showMinis($)
-      const opened = (await secret($, { open: found.map(f => f.ask) })).opened ?? []
-      const writers = new Set<string>()
-      const read_ = found.flatMap((f, i) => (opened[i] ? [{ name: f.name, line: { mine: f.ask.mine, ...readLine(tidy(from64(opened[i]!)), f.ask.peer), ts: f.ts, id: f.ask.sealed.slice(0, ID) } }] : []))
-      const hidden = new Set(await hiddenHere($))
+      const opened = found.length ? ((await secret($, { open: found.map(f => f.ask) })).opened ?? []) : []
+      const read_ = found.flatMap((f, i) => (opened[i] ? [{ name: f.name, peer: f.ask.peer, line: { mine: f.ask.mine, ...readLine(tidy(from64(opened[i]!)), f.ask.peer), ts: f.ts, id: f.id } }] : []))
+      for (const f of found) done.add(f.id)
+      const erased: Private[] = []
       await update($, threadsA, all => {
+        erased.length = 0
         const next = { ...all }
         for (const { name, line } of read_) {
           const gone = ERASED.exec(line.text)?.[1]
           // Chacun n'efface que ses propres messages.
-          if (gone) next[name] = (next[name] ?? []).filter(l => l.id !== gone || l.mine !== line.mine)
-          else if (!hidden.has(line.id)) next[name] = [...(next[name] ?? []), line].slice(-THREAD_MAX)
+          if (gone) {
+            erased.push(...(next[name] ?? []).filter(l => l.id === gone && l.mine === line.mine))
+            next[name] = (next[name] ?? []).filter(l => l.id !== gone || l.mine !== line.mine)
+          } else if (line.text !== ASK_PAST && !PAST.test(line.text)) next[name] = union(next[name] ?? [], [line], hidden)
         }
-        return next
+        return read_.length ? next : all
       })
+      if (erased.length) {
+        await $.store.set('hidden', [...new Set([...hidden, ...erased.flatMap(l => l.id ?? [])])].slice(-HIDDEN_MAX))
+        await dropFiles($, erased)
+      }
       const left = await read($, threadsA)
+      const writers = new Set<string>()
       for (const { name, line } of read_) if (!line.mine && left[name]?.some(l => l.id === line.id)) writers.add(name)
       const open = await read($, viewA)
       if (open && !Object.values(left).flat().some(l => l.id === open.line.id)) await update($, viewA, () => null)
@@ -448,6 +594,27 @@ function readPrivate($: EngineInterface) {
         const who = Object.hasOwn(nicks, name) ? nicks[name] : name
         await $.session.append({ message: { type: 'system', content: [{ type: 'text', text: `\u{1F512} ${who} t’a écrit en privé : clique sur sa photo pour lire et répondre.` }] } })
       }
+      // L'historique perdu d'un des deux PC revient de l'autre.
+      for (const { name, peer, line } of read_) {
+        if (line.mine) continue
+        const file = PAST.exec(line.text)?.[1]
+        const replied = read_.some(r => r.line.mine && r.name === name && PAST.test(r.line.text) && r.line.ts > line.ts)
+        try {
+          if (file && asked.has(peer)) await takePast($, name, peer, file)
+          else if (line.text === ASK_PAST && !replied && !answered.has(line.id)) {
+            answered.add(line.id)
+            await givePast($, name)
+          }
+        } catch (error) {
+          $.ui.log(`salon, historique : ${String((error as Error)?.message ?? error)}`, { to: 'debug' })
+        }
+      }
+      for (const { name, peer } of known) {
+        if (past?.[peer] || had[name]?.length || asked.has(peer)) continue
+        asked.add(peer)
+        await deliver($, await recipient($, name), ASK_PAST).catch(() => {})
+      }
+      if (read_.length || known.some(o => left[o.name]?.length && !past?.[o.peer])) remember($)
       showMinis($)
     })
     .catch(error => $.ui.log(`salon, privé : ${String((error as Error)?.message ?? error)}`, { to: 'debug' }))
@@ -528,8 +695,8 @@ async function recordVoice($: EngineInterface, name: string) {
     if (/^LIMIT/m.test(out)) throw new Error(`${VOICE_SECONDS / 60} minutes au plus`)
     const done = /^DONE (\d{1,3}) (\d{28})/m.exec(out)
     if (!done) throw new Error('le micro n’a pas démarré')
-    await secret($, { sealFiles: [{ peer: to.peer, in: `${base}.wav`, out: `${base}.bin` }] })
-    await deliver($, to, `\u{1F3A4} Vocal · ${done[1]} s · onde:${done[2]} · voix:${await upload($, room, `${base}.bin`)}`)
+    await secret($, { sealFiles: [{ peer: to.peer, in: `${base}.wav`, out: 'envoi-voix.bin' }] })
+    await deliver($, to, `\u{1F3A4} Vocal · ${done[1]} s · onde:${done[2]} · voix:${await upload($, room, 'envoi-voix.bin')}`)
     $.ui.toast('Vocal envoyé')
   } catch (error) {
     $.ui.toast(`Vocal non envoyé : ${String((error as Error)?.message ?? error)}`)
@@ -606,6 +773,7 @@ async function sendPrivate($: EngineInterface, name: string, typed: string) {
     if (!text) return
     if (new TextEncoder().encode(text).length > PRIVATE_MAX) throw new Error('message trop long')
     await deliver($, await recipient($, name), text)
+    await update($, backA, () => 0)
     $.ui.toast('Message privé envoyé')
   } catch (error) {
     $.ui.toast(`Message privé non envoyé : ${String((error as Error)?.message ?? error)}`)
@@ -699,7 +867,9 @@ export const register: Register = on => {
     const mic = await read($, micA)
     const hearing = await read($, hearingA)
     const emoji = !me && reachable && !mic && (await read($, emojiA))
-    const scene = plainText ? null : discussion({ name: shown, under, online: Boolean(person.online), bio: bio || (me ? 'Pas encore de bio : écris la tienne.' : ''), busy, photo: photo?.jpeg ?? '', thread: me ? null : thread, minis, cards: !erasing, tall: emoji, note: me ? '' : erasing ? 'Les tiens s’effacent pour vous deux, les siens chez toi' : '\u{1F512} Lisible sur vos deux PC seulement', now: await $.clock.now() })
+    const back = Math.min(await read($, backA), Math.max(0, thread.length - 1))
+    const part = back ? thread.slice(0, -back) : thread
+    const scene = plainText ? null : discussion({ name: shown, under, online: Boolean(person.online), bio: bio || (me ? 'Pas encore de bio : écris la tienne.' : ''), busy, photo: photo?.jpeg ?? '', thread: me ? null : part, newer: back > 0, minis, cards: !erasing, tall: emoji, note: me ? '' : erasing ? 'Les tiens s’effacent pour vous deux, les siens chez toi' : '\u{1F512} Lisible sur vos deux PC seulement', now: await $.clock.now() })
     const link = (key: string, label: string, run: () => void) => (
       <Button key={key} label={label} plain onPress={run}>
         <Text color="#ffffff" size="caption">{label}</Text>
@@ -765,15 +935,26 @@ export const register: Register = on => {
           <Box position="relative">
             <el.Svg source={scene.source} alt={alt} width={scene.width} height={scene.height} />
             <Box position="absolute" top={0} left={0} width="100%" height="100%" flexDirection="column">
-              {spots.flatMap((spot, i) => {
-                const { line, x, y, w, h: tall } = spot
-                const above = spots[i - 1]
+              {[...scene.links.filter(l => l.key === 'older'), ...spots, ...scene.links.filter(l => l.key === 'newer')].flatMap((spot, i, all) => {
+                const above = all[i - 1]
+                const gap = <Box key={`vide-${i}`} height={0} flexGrow={spot.y - (above ? above.y + above.h : 0)} />
+                if ('label' in spot) {
+                  return [
+                    gap,
+                    <Box key={spot.key} height={0} flexGrow={spot.h} flexDirection="row" alignItems="center" justifyContent="center">
+                      <Button key={`page-${spot.key}`} label={spot.label} plain onPress={() => void update($, backA, was => (spot.key === 'older' ? was + scene.shown : 0))}>
+                        <el.Svg source={linkCard(spot)} alt={spot.label} width={spot.w} height={spot.h} />
+                      </Button>
+                    </Box>,
+                  ]
+                }
+                const { line, x, w, h: tall } = spot
                 const jpeg = line.photo ? minis[line.photo.mini] : ''
                 // En mode supprimer, une croix du côté libre de la bulle ; sinon la photo elle-même.
                 const at = erasing ? (line.mine ? x - 32 : x + w + 8) : x
                 const wide = erasing ? 24 : w
                 return [
-                  <Box key={`vide-${line.ts}`} height={0} flexGrow={y - (above ? above.y + above.h : 0)} />,
+                  gap,
                   <Box key={`rang-${line.ts}`} height={0} flexGrow={tall} flexDirection="row" alignItems="center">
                     <Box width={0} flexGrow={at} />
                     <Box width={0} flexGrow={wide}>
@@ -795,7 +976,7 @@ export const register: Register = on => {
                   </Box>,
                 ]
               })}
-              <Box height={0} flexGrow={scene.height - (spots.length ? spots.at(-1)!.y + spots.at(-1)!.h : 0)} />
+              <Box height={0} flexGrow={scene.height - Math.max(0, ...[...spots, ...scene.links].map(o => o.y + o.h))} />
             </Box>
             <Box position="absolute" left={0} bottom={0} width="100%" height={`${scene.dock}%`} flexDirection="column" alignItems="center" justifyContent="center">
               {controls}
@@ -810,13 +991,15 @@ export const register: Register = on => {
         <Text color="#cfc8f2">{busy ? 'Claude travaille sur sa demande' : under}</Text>
         {bio ? <Text color="#ffffff">{bio}</Text> : null}
         <Box flexDirection="column" gap={1} width="86%">
-          {thread.slice(-20).map(line => (
+          {part.length > 20 ? link('page-older', '↑ Messages plus anciens', () => void update($, backA, was => was + 20)) : null}
+          {part.slice(-20).map(line => (
             <Box key={`mp-${line.ts}`} flexDirection="column">
               <Text color="#b9a8ff" size="caption">{line.mine ? 'Toi' : shown}</Text>
               {line.photo ? link(`photo-${line.ts}`, '\u{1F4F7} Voir la photo', () => void viewPhoto($, line)) : line.voice ? link(`ecoute-${line.ts}`, `▶ ${line.text}`, () => $.clock.after(0, () => void hear($, line))) : <Text color="#ffffff">{line.text}</Text>}
               {erasing && line.id ? link(`efface-${line.ts}`, '✕ Supprimer', () => $.clock.after(0, () => void erase($, name, line))) : null}
             </Box>
           ))}
+          {back ? link('page-newer', '↓ Revenir aux derniers', () => void update($, backA, () => 0)) : null}
         </Box>
         {controls}
       </Box>
