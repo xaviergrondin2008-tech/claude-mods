@@ -10,6 +10,8 @@ const biosA = atom({ plugin: 'salon', key: 'bios' } as const, {} as Record<strin
 // Le nom de la personne dont le profil est ouvert.
 const profileA = atom({ plugin: 'salon', key: 'profile' } as const, '')
 const workingA = atom({ plugin: 'shared-session', key: 'working' } as const, null as { by: string } | null)
+const policyA = atom({ plugin: 'shared-session', key: 'policy' } as const, { approvals: 'edits' })
+const trustedA = atom({ plugin: 'shared-session', key: 'trusted' } as const, [] as { seat: string }[])
 const roomA = atom({ plugin: 'shared-session', key: 'room' } as const, null as Room | null)
 const chatA = atom({ plugin: 'shared-session', key: 'chat' } as const, [] as ChatLine[])
 const peopleA = atom({ plugin: 'shared-session', key: 'people' } as const, [] as Person[])
@@ -167,6 +169,13 @@ async function setBio($: EngineInterface, text: string): Promise<string | null> 
   return (await read($, roomA)) ? post($, `\u{1FAAA} Bio · ${bio}`) : null
 }
 
+// Le titre suit les vrais droits du partage : il n'en donne aucun.
+async function titleOf($: EngineInterface, p: Person): Promise<string> {
+  if (p.role === 'host') return 'Hôte'
+  const free = (await read($, policyA)).approvals === 'none' || (await read($, trustedA)).some(t => t.seat && (t.seat === p.id || p.seats?.includes(t.seat)))
+  return free ? 'Administrateur' : 'Invité'
+}
+
 // Appelé par un clic : le panneau s'ouvre avant toute attente.
 async function openProfile($: EngineInterface, name: string) {
   const opened = $.ui.open({ id: PROFILE, title: 'Profil', closeOnEscape: true })
@@ -295,7 +304,7 @@ export const register: Register = on => {
         <Text bold>{nick ?? name}</Text>
         {nick ? <Text dimColor>{`Nom d’origine : ${name}`}</Text> : null}
         <Text color={person.online ? 'success' : undefined} dimColor={!person.online}>
-          {`${person.online ? '● Connecté' : '○ Pas connecté'} · ${person.role === 'host' ? 'Hôte' : 'Invité'}`}
+          {`${person.online ? '● Connecté' : '○ Pas connecté'} · ${await titleOf($, person)}`}
         </Text>
         {busy ? <Text color="claude">Claude travaille sur sa demande</Text> : null}
         <Text dimColor={!bio}>{bio || (me ? 'Pas encore de bio : écris la tienne.' : 'Pas encore de bio.')}</Text>

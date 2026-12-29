@@ -24,4 +24,6 @@ L'image est recadrée en carré et réduite à 96 × 96 avant l'envoi ; l'origin
 - `/profil` : ouvre le tien, où tu peux changer ta photo et ta bio.
 - `/profil ta phrase` : change ta bio (160 caractères) ; `/profil off` l'efface.
 
+Le profil d'un invité affiche « Administrateur » quand l'hôte a réglé le partage pour ne plus valider ses demandes. Ce titre ne donne aucun droit.
+
 La bio est envoyée à chaque nouveau salon que tu rejoins, jusqu'à ce que tu l'effaces.

@@ -11,7 +11,7 @@ declare module 'claude-code' {
     /** `told` : le salon qui a déjà reçu ma photo. */
     salon: { seen: Seen | null; photos: Photos; told: string; bios: Record<string, string>; profile: string }
     // Lus seulement : l'état du plugin de partage et les surnoms choisis ici.
-    'shared-session': { room: Room | null; people: Person[]; chat: ChatLine[]; working: { by: string } | null }
+    'shared-session': { room: Room | null; people: Person[]; chat: ChatLine[]; working: { by: string } | null; policy: { approvals: string }; trusted: { seat: string }[] }
     surnom: { names: Record<string, string> }
   }
 }
