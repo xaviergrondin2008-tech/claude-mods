@@ -130,6 +130,23 @@ export function memberCard(m: Member): string {
     `<path d="M${w - 26} 33l7 7l-7 7" fill="none" stroke="#fff" stroke-opacity=".6" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></g>`)
 }
 
+// La carte du projet, puis ses boutons.
+export const GAME_H = 132
+export function gameCard(version: string): string {
+  const [w, h] = [MEMBER_W, GAME_H]
+  const floor = Array.from({ length: 13 }, (_, i) => `M${w / 2 + (i - 6) * 9} 84L${w / 2 + (i - 6) * 74} ${h}`).join('') + [84, 90, 99, 112].map(y => `M0 ${y}H${w}`).join('')
+  return svg(w, h,
+    `<defs><linearGradient id="nuit" x2="0" y2="1"><stop stop-color="#0b0713"/><stop offset=".62" stop-color="#2a0f4d"/><stop offset="1" stop-color="#0d0818"/></linearGradient><radialGradient id="lueur"><stop stop-color="#c44bff" stop-opacity=".75"/><stop offset="1" stop-color="#c44bff" stop-opacity="0"/></radialGradient>` +
+    `<linearGradient id="titre" x2="0" y2="1"><stop stop-color="#fff"/><stop offset="1" stop-color="#d9a8ff"/></linearGradient><clipPath id="cadre"><rect width="${w}" height="${h}" rx="24"/></clipPath></defs>` +
+    `<g clip-path="url(#cadre)"><rect width="${w}" height="${h}" fill="url(#nuit)"/><ellipse cx="${w / 2}" cy="84" rx="190" ry="52" fill="url(#lueur)"/><path d="${floor}" stroke="#d58bff" stroke-opacity=".45" fill="none"/>` +
+    `<g ${FONT} text-anchor="middle"><text x="${w / 2 + 2}" y="34" font-size="11" letter-spacing="5" fill="#e6ccff">PROJET</text><text x="${w / 2 + 3}" y="74" font-size="40" font-weight="800" letter-spacing="5" fill="none" stroke="#b44dff" stroke-opacity=".35" stroke-width="7" stroke-linejoin="round">OUTRAZE</text><text x="${w / 2 + 3}" y="74" font-size="40" font-weight="800" letter-spacing="5" fill="url(#titre)">OUTRAZE</text>` +
+    `${version ? `<text x="${w / 2}" y="118" font-size="11.5" fill="#fff" fill-opacity=".85">${esc(short(`Version ${version}`, 11.5, 300))}</text>` : ''}</g></g><rect x=".75" y=".75" width="${w - 1.5}" height="${h - 1.5}" rx="23.25" fill="none" stroke="#fff" stroke-opacity=".28" stroke-width="1.5"/>`)
+}
+export function gameButton(label: string, w: number, kind: 'main' | 'side' | 'wait'): string {
+  const fill = kind === 'main' ? 'url(#b)' : '#fff'
+  return svg(w, 46, `<defs><linearGradient id="b" x2="1" y2="1"><stop stop-color="#a24bff"/><stop offset="1" stop-color="#5b3df0"/></linearGradient></defs><rect x=".75" y=".75" width="${w - 1.5}" height="44.5" rx="22.25" fill="${fill}"${kind === 'main' ? '' : ` fill-opacity="${kind === 'side' ? 0.14 : 0.06}"`} stroke="#fff" stroke-opacity="${kind === 'wait' ? 0.14 : 0.35}" stroke-width="1.5"/><text x="${w / 2}" y="28.5" ${FONT} font-size="15" font-weight="600" text-anchor="middle" fill="#fff"${kind === 'wait' ? ' fill-opacity=".6"' : ''}>${esc(label)}</text>`)
+}
+
 const SAME = 5 * 60_000
 
 // La plaque du bas, où le panneau pose le champ et les boutons : sa hauteur, marges comprises.

@@ -22,6 +22,7 @@ L'image est recadrée en carré et réduite à 96 × 96 avant l'envoi ; l'origin
 ## Participants
 
 - « 👥 Participants », au-dessus du champ de message, ou `/membres` : la liste des personnes de la conversation partagée, en ligne ou non. Un clic sur une personne ouvre son profil.
+- En dessous, la carte « Projet Outraze » ouvre le jeu dans le navigateur, ou la page de son zip. Les adresses viennent de `projet.json`, dans ce dépôt, relu à chaque ouverture du panneau.
 
 ## Profils
 

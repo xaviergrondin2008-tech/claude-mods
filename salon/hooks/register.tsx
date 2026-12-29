@@ -1,8 +1,8 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import { CROSS, discussion, isEmoji, large, linkCard, MEMBER_H, MEMBER_W, memberCard, shot, signCard, SMILE, voiceCard } from './discussion'
-import type { ChatLine, Mic, Person, Photos, Private, PrivatePhoto, PrivateVoice, Room, Seen, View } from '../types'
+import { CROSS, discussion, GAME_H, gameButton, gameCard, isEmoji, large, linkCard, MEMBER_H, MEMBER_W, memberCard, shot, signCard, SMILE, voiceCard } from './discussion'
+import type { ChatLine, Mic, Person, Photos, Private, PrivatePhoto, PrivateVoice, Project, Room, Seen, View } from '../types'
 
 const seenA = atom({ plugin: 'salon', key: 'seen' } as const, null as Seen | null)
 const photosA = atom({ plugin: 'salon', key: 'photos' } as const, {} as Photos)
@@ -49,7 +49,35 @@ const BIO = /^\u{1FAAA} Bio · ([\s\S]*)$/u
 const BIO_MAX = 160
 const PROFILE = 'salon-profil'
 const MEMBERS = 'salon-membres'
-const openMembers = ($: EngineInterface) => $.ui.open({ id: MEMBERS, title: 'Participants', closeOnEscape: true })
+// Les adresses du projet se lisent en ligne : elles changent sans mise à jour du module.
+const PROJECT_AT = 'https://raw.githubusercontent.com/xaviergrondin2008-tech/claude-mods/main/salon/projet.json'
+const NO_PROJECT: Project = { play: '', zip: '', version: '' }
+const projectA = atom({ plugin: 'salon', key: 'project' } as const, NO_PROJECT)
+const WEB = /^https:\/\/[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+(?:[/?#][\w\-.~:/?#@!$&'()*+,;=%]*)?$/
+const webOnly = (value: unknown) => (typeof value === 'string' && value.length <= 500 && WEB.test(value) ? value : '')
+
+async function loadProject($: EngineInterface) {
+  try {
+    const res = await $.http.fetch(PROJECT_AT)
+    if (!res.ok) return
+    const got = JSON.parse(res.text) as Record<string, unknown>
+    const next = { play: webOnly(got.jouer), zip: webOnly(got.zip), version: typeof got.version === 'string' ? got.version.slice(0, 40) : '' }
+    if (JSON.stringify(next) !== JSON.stringify(await read($, projectA))) await update($, projectA, () => next)
+  } catch (error) {
+    $.ui.log(`salon, projet : ${String((error as Error)?.message ?? error)}`, { to: 'debug' })
+  }
+}
+
+// Ouvre une page dans le navigateur de la personne, sur son clic.
+async function browse($: EngineInterface, url: string) {
+  const ran = webOnly(url) ? await $.process.run(['rundll32.exe', 'url.dll,FileProtocolHandler', url], { timeoutMs: 15_000 }).catch(() => null) : null
+  if (ran?.exitCode !== 0) $.ui.toast('La page ne s’ouvre pas. Réessaie.')
+}
+
+function openMembers($: EngineInterface) {
+  $.clock.after(0, () => void loadProject($))
+  return $.ui.open({ id: MEMBERS, title: 'Participants', closeOnEscape: true })
+}
 const PHOTO = /^\u{1F5BC}\u{FE0F} Photo de profil · (?:photo:([0-9a-f]{64})|aucune)$/u
 const PHOTO_MAX = 60_000
 const PS = ['powershell.exe', '-NoProfile', '-NonInteractive', '-STA', '-ExecutionPolicy', 'Bypass', '-File']
@@ -910,6 +938,16 @@ export const register: Register = on => {
     if (!room) return <Text dimColor>La conversation n’est plus partagée.</Text>
     const nicks = await read($, namesA)
     const photos = await read($, photosA)
+    const project = await read($, projectA)
+    const both = Boolean(project.play && project.zip)
+    const go = (key: string, label: string, url: string, kind: 'main' | 'side') => {
+      const w = both ? 180 : MEMBER_W
+      return (
+        <Button key={key} label={label} plain onPress={() => $.clock.after(0, () => void browse($, url))}>
+          {'Svg' in el ? <el.Svg source={gameButton(label, w, kind)} alt={label} width={w} height={46} /> : <Text bold>{label}</Text>}
+        </Button>
+      )
+    }
     const by = (await read($, workingA))?.by
     const rank = (p: Person) => (p.online ? 0 : 2) + (p.role === 'host' ? 0 : 1)
     const people = [...(await read($, peopleA))].sort((a, b) => rank(a) - rank(b))
@@ -928,6 +966,17 @@ export const register: Register = on => {
           </Button>
         ))}
         <Text dimColor size="caption">Clique sur une personne pour ouvrir son profil.</Text>
+        {'Svg' in el ? <el.Svg source={gameCard(project.version)} alt="Projet Outraze" width={MEMBER_W} height={GAME_H} /> : <Text bold>Projet Outraze</Text>}
+        {project.play || project.zip ? (
+          <Box flexDirection="row" gap={1} justifyContent="center">
+            {project.play ? go('jouer', '▶ Jouer', project.play, 'main') : null}
+            {project.zip ? go('zip', '⬇ Télécharger', project.zip, 'side') : null}
+          </Box>
+        ) : 'Svg' in el ? (
+          <el.Svg source={gameButton('Bientôt disponible', MEMBER_W, 'wait')} alt="Bientôt disponible" width={MEMBER_W} height={46} />
+        ) : (
+          <Text dimColor>Bientôt disponible</Text>
+        )}
       </Box>
     )
   })
