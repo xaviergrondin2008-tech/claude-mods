@@ -1,9 +1,24 @@
 {
   "name": "claude-mods-partage",
   "description": "Modules pour les sessions Claude Code partagées",
-  "owner": { "name": "claude-mods" },
+  "owner": {
+    "name": "claude-mods"
+  },
   "plugins": [
-    { "name": "vocal", "source": "./vocal", "description": "Messages vocaux dans une session partagée" },
-    { "name": "fond", "source": "./fond", "description": "Fond animé et synchronisé : /fond" }
+    {
+      "name": "vocal",
+      "source": "./vocal",
+      "description": "Messages vocaux dans une session partagée"
+    },
+    {
+      "name": "fond",
+      "source": "./fond",
+      "description": "Fond animé et synchronisé : /fond"
+    },
+    {
+      "name": "surnom",
+      "source": "./surnom",
+      "description": "Donner un surnom à quelqu’un, sur son écran seulement : /surnom"
+    }
   ]
 }

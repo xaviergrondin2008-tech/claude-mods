@@ -1,0 +1,1 @@
+{ "name": "surnom", "version": "0.1.0", "description": "Donner un surnom à quelqu’un, sur son écran seulement : /surnom", "types": "./types/index.d.ts" }
