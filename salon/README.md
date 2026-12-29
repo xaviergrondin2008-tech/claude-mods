@@ -37,3 +37,4 @@ Ouvre le profil de quelqu'un : en bas, un champ permet de lui écrire en privé.
 - Le serveur et les autres participants voient qu'un message a été envoyé, à qui et quand, mais pas son contenu.
 - Les clés publiques passent par le serveur de partage et ne sont pas vérifiées entre personnes : ne t'en sers pas pour des secrets importants.
 - 1 200 octets par message. La discussion est gardée pendant la session, pas au-delà des 100 dernières lignes du chat.
+- La discussion est dessinée en bulles de verre. « Copier du texte » la montre en texte simple, pour copier un message ou un lien.

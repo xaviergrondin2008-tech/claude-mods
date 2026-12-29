@@ -1,6 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
+import { discussion } from './discussion'
 import type { ChatLine, Person, Photos, Private, Room, Seen } from '../types'
 
 const seenA = atom({ plugin: 'salon', key: 'seen' } as const, null as Seen | null)
@@ -13,6 +14,8 @@ const profileA = atom({ plugin: 'salon', key: 'profile' } as const, '')
 const keysA = atom({ plugin: 'salon', key: 'keys' } as const, {} as Record<string, string>)
 const threadsA = atom({ plugin: 'salon', key: 'threads' } as const, {} as Record<string, Private[]>)
 const seenPrivateA = atom({ plugin: 'salon', key: 'seenPrivate' } as const, null as Seen | null)
+// La discussion en texte simple, pour copier un message ou un lien.
+const asTextA = atom({ plugin: 'salon', key: 'asText' } as const, false)
 const workingA = atom({ plugin: 'shared-session', key: 'working' } as const, null as { by: string } | null)
 const policyA = atom({ plugin: 'shared-session', key: 'policy' } as const, { approvals: 'edits' })
 const trustedA = atom({ plugin: 'shared-session', key: 'trusted' } as const, [] as { seat: string }[])
@@ -433,16 +436,26 @@ export const register: Register = on => {
     const busy = (await read($, workingA))?.by === name
     const thread = me ? [] : ((await read($, threadsA))[name] ?? [])
     const reachable = !me && Boolean(keyOf(person, await read($, keysA)))
+    const shown = nick ?? name
+    const title = await titleOf($, person)
+    const plainText = !('Svg' in el) || (!me && (await read($, asTextA)))
+    // Le dernier message envoyé vide le champ ; un message reçu n'efface pas ce qui est en train d'être écrit.
+    const sent = thread.filter(line => line.mine).at(-1)?.ts ?? 0
+    const under = `${person.online ? 'Connecté' : 'Pas connecté'} · ${title}${nick ? ` · ${name}` : ''}`
+    const scene = plainText ? null : discussion({ name: shown, under, online: Boolean(person.online), bio, busy, photo: photo?.jpeg ?? '', thread: me ? null : thread, now: await $.clock.now() })
     return (
       <Box flexDirection="column" gap={1} alignItems="center" paddingY={1}>
-        {photo && 'Svg' in el ? <el.Svg source={round(photo.jpeg, 128)} alt={`Photo de ${nick ?? name}`} width={128} height={128} /> : null}
-        <Text bold>{nick ?? name}</Text>
-        {nick ? <Text dimColor>{`Nom d’origine : ${name}`}</Text> : null}
-        <Text color={person.online ? 'success' : undefined} dimColor={!person.online}>
-          {`${person.online ? '● Connecté' : '○ Pas connecté'} · ${await titleOf($, person)}`}
-        </Text>
-        {busy ? <Text color="claude">Claude travaille sur sa demande</Text> : null}
-        <Text dimColor={!bio}>{bio || (me ? 'Pas encore de bio : écris la tienne.' : 'Pas encore de bio.')}</Text>
+        {scene && 'Svg' in el ? (
+          <el.Svg source={scene.source} alt={[`${shown}, ${under}`, bio, ...thread.slice(-10).map(line => `${line.mine ? 'Toi' : shown} : ${line.text}`)].filter(Boolean).join('\n')} width={scene.width} height={scene.height} />
+        ) : (
+          <Box flexDirection="column" alignItems="center">
+            <Text bold>{shown}</Text>
+            <Text dimColor>{under}</Text>
+            {busy ? <Text color="claude">Claude travaille sur sa demande</Text> : null}
+            {bio ? <Text>{bio}</Text> : null}
+          </Box>
+        )}
+        {me && !bio ? <Text dimColor>Pas encore de bio : écris la tienne.</Text> : null}
         {me ? (
           <Box flexDirection="column" gap={1}>
             <Input
@@ -456,15 +469,17 @@ export const register: Register = on => {
           </Box>
         ) : (
           <Box flexDirection="column" gap={1} width="100%">
-            <Text bold>{'\u{1F512} Messages privés'}</Text>
-            {thread.slice(-20).map(line => (
-              <Box key={`mp-${line.ts}`} justifyContent={line.mine ? 'flex-end' : 'flex-start'}>
-                <Text color={line.mine ? 'claude' : undefined}>{line.text}</Text>
-              </Box>
-            ))}
+            {plainText
+              ? thread.slice(-20).map(line => (
+                  <Box key={`mp-${line.ts}`} flexDirection="column">
+                    <Text dimColor>{line.mine ? 'Toi' : shown}</Text>
+                    <Text>{line.text}</Text>
+                  </Box>
+                ))
+              : null}
             {reachable ? (
               <Input
-                key={`dm-${thread.length}`}
+                key={`dm-${sent}`}
                 placeholder={`Écrire à ${nick ?? name}`}
                 submitLabel="envoyer"
                 onSubmit={(text: string) => $.clock.after(0, () => void sendPrivate($, name, text))}
@@ -472,7 +487,10 @@ export const register: Register = on => {
             ) : (
               <Text dimColor>Cette personne doit mettre à jour le module salon pour recevoir tes messages privés.</Text>
             )}
-            <Text dimColor>Chiffrés : seuls vos deux PC peuvent les lire.</Text>
+            <Box flexDirection="row" gap={2} justifyContent="space-between" alignItems="center">
+              <Text dimColor size="caption">{'\u{1F512} Chiffré : seuls vos deux PC peuvent lire'}</Text>
+              {thread.length && 'Svg' in el ? <Button key="texte" label={plainText ? 'Voir les bulles' : 'Copier du texte'} plain onPress={() => void update($, asTextA, was => !was)} /> : null}
+            </Box>
           </Box>
         )}
       </Box>
