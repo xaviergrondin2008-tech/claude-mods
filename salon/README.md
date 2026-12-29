@@ -17,3 +17,11 @@ Chez un invité, `salon` doit être installé **avant** `shared-session`, sinon 
 - `/photo off` : la retire.
 
 L'image est recadrée en carré et réduite à 96 × 96 avant l'envoi ; l'original et ses informations (lieu, date) ne partent pas. Elle passe par le serveur du plugin de partage, et elle est renvoyée à chaque nouveau salon que tu rejoins, jusqu'à `/photo off`.
+
+## Profils
+
+- Clique sur la photo (ou le rond de couleur) à côté d'un message pour ouvrir le profil de la personne : photo, nom, bio, connectée ou non.
+- `/profil` : ouvre le tien, où tu peux changer ta photo et ta bio.
+- `/profil ta phrase` : change ta bio (160 caractères) ; `/profil off` l'efface.
+
+La bio est envoyée à chaque nouveau salon que tu rejoins, jusqu'à ce que tu l'effaces.

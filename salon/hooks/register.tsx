@@ -6,6 +6,10 @@ import type { ChatLine, Person, Photos, Room, Seen } from '../types'
 const seenA = atom({ plugin: 'salon', key: 'seen' } as const, null as Seen | null)
 const photosA = atom({ plugin: 'salon', key: 'photos' } as const, {} as Photos)
 const toldA = atom({ plugin: 'salon', key: 'told' } as const, '')
+const biosA = atom({ plugin: 'salon', key: 'bios' } as const, {} as Record<string, string>)
+// Le nom de la personne dont le profil est ouvert.
+const profileA = atom({ plugin: 'salon', key: 'profile' } as const, '')
+const workingA = atom({ plugin: 'shared-session', key: 'working' } as const, null as { by: string } | null)
 const roomA = atom({ plugin: 'shared-session', key: 'room' } as const, null as Room | null)
 const chatA = atom({ plugin: 'shared-session', key: 'chat' } as const, [] as ChatLine[])
 const peopleA = atom({ plugin: 'shared-session', key: 'people' } as const, [] as Person[])
@@ -15,7 +19,10 @@ const MAX = 2000
 // Au plus autant d'anciens messages d'un coup, en rejoignant un salon.
 const CATCH_UP = 10
 // Les lignes que d'autres modules posent dans le chat ne sont pas des messages.
-const SIGNAL = /^(?:\u{1F3A4} Vocal \d|\u{1F3A8} Fond : |\u{1F5BC}\u{FE0F} Photo de profil · )/u
+const SIGNAL = /^(?:\u{1F3A4} Vocal \d|\u{1F3A8} Fond : |\u{1F5BC}\u{FE0F} Photo de profil · |\u{1FAAA} Bio · )/u
+const BIO = /^\u{1FAAA} Bio · ([\s\S]*)$/u
+const BIO_MAX = 160
+const PROFILE = 'salon-profil'
 const PHOTO = /^\u{1F5BC}\u{FE0F} Photo de profil · (?:photo:([0-9a-f]{64})|aucune)$/u
 const PHOTO_MAX = 60_000
 const PS = ['powershell.exe', '-NoProfile', '-NonInteractive', '-STA', '-ExecutionPolicy', 'Bypass', '-File']
@@ -118,10 +125,14 @@ function sync($: EngineInterface) {
       if (!room) return
       const chat = await read($, chatA)
       const last = new Map<string, string>()
+      const bios = { ...(await read($, biosA)) }
       for (const line of chat) {
         const found = PHOTO.exec(line.text)
         if (found) last.set(line.who, found[1] ?? '')
+        const bio = BIO.exec(line.text)
+        if (bio) bios[line.who] = oneLine(bio[1] ?? '')
       }
+      if (JSON.stringify(bios) !== JSON.stringify(await read($, biosA))) await update($, biosA, () => bios)
       for (const [who, id] of last) {
         const had = (await read($, photosA))[who]
         if ((had?.id ?? '') === id) continue
@@ -138,10 +149,29 @@ function sync($: EngineInterface) {
       }
       if ((await read($, toldA)) === room.id) return
       await update($, toldA, () => room.id)
+      const bio = await $.store.get('bio')
+      if (typeof bio === 'string' && bio && !chat.some(line => line.seat === room.seat && BIO.test(line.text))) await post($, `\u{1FAAA} Bio · ${bio}`)
       const said = chat.some(line => line.seat === room.seat && PHOTO.test(line.text))
       if (!said && (await $.store.get('photo')) === true) await tellPhoto($, room)
     })
     .catch(error => $.ui.log(`salon, photos : ${String((error as Error)?.message ?? error)}`, { to: 'debug' }))
+}
+
+const oneLine = (text: string) => tidy(text.replace(/\s+/g, ' ')).slice(0, BIO_MAX)
+const isMe = (p: Person, room: Room) => p.id === room.seat || Boolean(p.seats?.includes(room.seat))
+
+// Garde ma bio et la dit au salon ; dit pourquoi quand elle n'est pas partie.
+async function setBio($: EngineInterface, text: string): Promise<string | null> {
+  const bio = oneLine(text)
+  await $.store.set('bio', bio)
+  return (await read($, roomA)) ? post($, `\u{1FAAA} Bio · ${bio}`) : null
+}
+
+// Appelé par un clic : le panneau s'ouvre avant toute attente.
+async function openProfile($: EngineInterface, name: string) {
+  const opened = $.ui.open({ id: PROFILE, title: 'Profil', closeOnEscape: true })
+  await update($, profileA, () => name)
+  await opened
 }
 
 async function choose($: EngineInterface, from: string) {
@@ -170,21 +200,36 @@ async function choose($: EngineInterface, from: string) {
 const round = (jpeg: string, size: number) =>
   `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 96 96"><defs><clipPath id="c"><circle cx="48" cy="48" r="47"/></clipPath></defs><image href="data:image/jpeg;base64,${jpeg}" width="96" height="96" clip-path="url(#c)"/></svg>`
 
-// Le même dessin, la photo à la place du rond de couleur de chacun.
-function faces(node: any, photos: Photos): any {
+type Faces = { photos: Photos; names: Set<string>; Button: any; open: (name: string) => void; count: number }
+
+// Ce qu'il faut pour redessiner les ronds : les photos, qui est au salon, et l'ouverture d'un profil.
+async function facesFor($: EngineInterface, Button: any): Promise<Faces> {
+  return { photos: await read($, photosA), names: new Set((await read($, peopleA)).map(p => p.name)), Button, open: name => void openProfile($, name).catch(() => {}), count: 0 }
+}
+
+// Le même dessin, la photo à la place du rond de couleur, et un clic dessus ouvre le profil.
+function faces(node: any, f: Faces): any {
   if (Array.isArray(node)) {
-    const next = node.map(child => faces(child, photos))
+    const next = node.map(child => faces(child, f))
     return next.some((child, i) => child !== node[i]) ? next : node
   }
   if (!node || typeof node !== 'object') return node
   if (node.type === 'Svg') {
     const { alt, width, height } = node.props ?? {}
-    if (typeof alt !== 'string' || width !== height || !Object.hasOwn(photos, alt)) return node
+    if (typeof alt !== 'string' || width !== height) return node
+    const photo = Object.hasOwn(f.photos, alt) ? f.photos[alt] : undefined
+    if (!photo && !f.names.has(alt)) return node
     const size = Math.max(Number(width) || 0, 28)
-    return { ...node, props: { ...node.props, source: round(photos[alt]!.jpeg, size), width: size, height: size } }
+    const face = photo ? { ...node, props: { ...node.props, source: round(photo.jpeg, size), width: size, height: size } } : node
+    const { Button } = f
+    return (
+      <Button key={`profil-${f.count++}`} label={`Profil de ${alt}`} plain onPress={() => f.open(alt)}>
+        {face}
+      </Button>
+    )
   }
   if (node.type !== 'Box' || node.children === undefined) return node
-  const children = faces(node.children, photos)
+  const children = faces(node.children, f)
   return children === node.children ? node : { ...node, children }
 }
 
@@ -193,6 +238,7 @@ export const register: Register = on => {
     const started = await next(e)
     await $.command.register({ name: 'dm', description: 'Écrire aux autres dans la conversation, sans faire répondre Claude', argumentHint: '<message>', immediate: true })
     await $.command.register({ name: 'photo', description: 'Choisir ta photo de profil dans la session partagée', argumentHint: '[chemin de l’image | off]', immediate: true })
+    await $.command.register({ name: 'profil', description: 'Voir ton profil, ou changer ta bio', argumentHint: '[ta bio | off]', immediate: true })
     $.clock.after(0, () => (show($), sync($)))
     return started
   })
@@ -215,8 +261,59 @@ export const register: Register = on => {
     return { text: asked ? 'Je prépare ta photo…' : 'Choisis ta photo dans la fenêtre qui s’ouvre.', isTextDisplayOnly: true }
   })
 
-  on('ui.render', { component: ['UserMessage', 'CommandOutput'] }, async ($, e, next) => faces(await next(e), await read($, photosA)))
-  on('ui.render', { component: 'Pane', requestId: 'shared-room' }, async ($, e, next) => faces(await next(e), await read($, photosA)))
+  on('ui.render', { component: ['UserMessage', 'CommandOutput'] }, async ($, e, next) => faces(await next(e), await facesFor($, $.ui.resolve(e).Button)))
+  on('ui.render', { component: 'Pane', requestId: 'shared-room' }, async ($, e, next) => faces(await next(e), await facesFor($, $.ui.resolve(e).Button)))
+
+  on('command.run', { command: 'profil' }, async ($, e) => {
+    const text = oneLine(e.args)
+    const room = await read($, roomA)
+    if (!text) {
+      const me = room && (await read($, peopleA)).find(p => isMe(p, room))
+      if (!me) return { text: 'Partage ou rejoins une session pour voir ton profil.', isTextDisplayOnly: true }
+      await openProfile($, me.name)
+      return { text: 'Voici ton profil.', isTextDisplayOnly: true }
+    }
+    return { text: (await setBio($, text.toLowerCase() === 'off' ? '' : text)) ?? 'Bio changée.', isTextDisplayOnly: true }
+  })
+
+  on('ui.render', { component: 'Pane', requestId: 'salon-profil' }, async ($, e) => {
+    const el = $.ui.resolve(e)
+    const { Box, Button, Input, Text } = el
+    const name = await read($, profileA)
+    const room = await read($, roomA)
+    const person = (await read($, peopleA)).find(p => p.name === name)
+    if (!room || !person) return <Text dimColor>Cette personne n’est plus dans le salon.</Text>
+    const nicks = await read($, namesA)
+    const nick = Object.hasOwn(nicks, name) ? nicks[name] : undefined
+    const photo = (await read($, photosA))[name]
+    const bio = (await read($, biosA))[name] ?? ''
+    const me = isMe(person, room)
+    const busy = (await read($, workingA))?.by === name
+    return (
+      <Box flexDirection="column" gap={1} alignItems="center" paddingY={1}>
+        {photo && 'Svg' in el ? <el.Svg source={round(photo.jpeg, 128)} alt={`Photo de ${nick ?? name}`} width={128} height={128} /> : null}
+        <Text bold>{nick ?? name}</Text>
+        {nick ? <Text dimColor>{`Nom d’origine : ${name}`}</Text> : null}
+        <Text color={person.online ? 'success' : undefined} dimColor={!person.online}>
+          {`${person.online ? '● Connecté' : '○ Pas connecté'} · ${person.role === 'host' ? 'Hôte' : 'Invité'}`}
+        </Text>
+        {busy ? <Text color="claude">Claude travaille sur sa demande</Text> : null}
+        <Text dimColor={!bio}>{bio || (me ? 'Pas encore de bio : écris la tienne.' : 'Pas encore de bio.')}</Text>
+        {me ? (
+          <Box flexDirection="column" gap={1}>
+            <Input
+              key="bio"
+              placeholder="Ta bio"
+              value={bio}
+              submitLabel="enregistrer"
+              onSubmit={(text: string) => $.clock.after(0, () => void setBio($, text).then(failed => $.ui.toast(failed ?? 'Bio changée')).catch(() => $.ui.toast('Bio non changée')))}
+            />
+            <Button key="photo" label="Changer ma photo" onPress={() => $.clock.after(0, () => void choose($, ''))} />
+          </Box>
+        ) : null}
+      </Box>
+    )
+  })
 
   on('command.run', { command: 'dm' }, async ($, e) => {
     const text = tidy(e.args)

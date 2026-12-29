@@ -1,6 +1,6 @@
 export type Room = { server: string; id: string; token: string; seat: string }
 export type ChatLine = { ts: number; who: string; seat: string; text: string }
-export type Person = { id: string; name: string; seats?: string[] }
+export type Person = { id: string; name: string; seats?: string[]; role?: 'host' | 'guest'; online?: boolean }
 /** Nom affiché par le partage → sa photo : l'id du fichier au salon et l'image (JPEG, base64). */
 export type Photos = Record<string, { id: string; jpeg: string }>
 /** Le dernier message du salon déjà affiché ici. */
@@ -9,9 +9,9 @@ export type Seen = { room: string; ts: number }
 declare module 'claude-code' {
   interface PluginState {
     /** `told` : le salon qui a déjà reçu ma photo. */
-    salon: { seen: Seen | null; photos: Photos; told: string }
+    salon: { seen: Seen | null; photos: Photos; told: string; bios: Record<string, string>; profile: string }
     // Lus seulement : l'état du plugin de partage et les surnoms choisis ici.
-    'shared-session': { room: Room | null; people: Person[]; chat: ChatLine[] }
+    'shared-session': { room: Room | null; people: Person[]; chat: ChatLine[]; working: { by: string } | null }
     surnom: { names: Record<string, string> }
   }
 }
