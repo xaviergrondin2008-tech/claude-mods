@@ -1,1 +1,1 @@
-{ "name": "salon", "version": "0.11.0", "description": "Se parler entre personnes dans une session partagée, sans faire répondre Claude : @nom ou /dm", "types": "./types/index.d.ts" }
+{ "name": "salon", "version": "0.11.1", "description": "Se parler entre personnes dans une session partagée, sans faire répondre Claude : @nom ou /dm", "types": "./types/index.d.ts" }

@@ -199,6 +199,11 @@ async function titleOf($: EngineInterface, p: Person): Promise<string> {
   return free ? 'Administrateur' : 'Invité'
 }
 
+// La discussion se montre par la fin, une fois redessinée : le dernier message et le champ.
+function toBottom($: EngineInterface, ...waits: number[]) {
+  for (const wait of waits) $.clock.after(wait, () => void $.ui.scroll({ in: PROFILE, to: 'end' }).catch(error => $.ui.log(`salon, défilement : ${String((error as Error)?.message ?? error)}`, { to: 'debug' })))
+}
+
 // Appelé par un clic : le panneau s'ouvre avant toute attente.
 async function openProfile($: EngineInterface, name: string) {
   const before = await read($, profileA)
@@ -210,6 +215,7 @@ async function openProfile($: EngineInterface, name: string) {
   await update($, pickA, () => '')
   if (before !== name) await stopMic($, false)
   await opened
+  if ((await read($, threadsA))[name]?.length) toBottom($, 100, 500)
 }
 
 async function choose($: EngineInterface, from: string) {
@@ -620,6 +626,10 @@ function readPrivate($: EngineInterface) {
         await $.store.set('hidden', [...new Set([...hidden, ...erased.flatMap(l => l.id ?? [])])].slice(-HIDDEN_MAX))
         await dropFiles($, erased)
       }
+      if (following && read_.some(m => m.line.mine)) {
+        following = false
+        toBottom($, 100)
+      }
       const left = await read($, threadsA)
       const writers = new Set<string>()
       for (const { name, line } of read_) if (!line.mine && left[name]?.some(l => l.id === line.id)) writers.add(name)
@@ -670,11 +680,14 @@ async function recipient($: EngineInterface, name: string) {
   return { seat, peer: keys[seat]! }
 }
 
-async function deliver($: EngineInterface, to: { seat: string; peer: string }, text: string) {
+// Un message que je viens d'envoyer : la discussion redescend dès qu'il s'affiche.
+let following = false
+async function deliver($: EngineInterface, to: { seat: string; peer: string }, text: string, show = false) {
   const { sealed } = await secret($, { seal: { peer: to.peer, text: to64(text) } })
   if (!sealed) throw new Error('chiffrement impossible')
   const failed = await post($, `\u{1F512} Privé · ${to.seat} · ${sealed}`)
   if (failed) throw new Error(failed)
+  if (show) following = true
 }
 
 async function runImage($: EngineInterface, args: string[]): Promise<string> {
@@ -700,7 +713,7 @@ async function sendPhoto($: EngineInterface, name: string) {
     await secret($, { sealFiles: ['photo', 'mini'].map(part => ({ peer: to.peer, in: `envoi-${part}.jpg`, out: `envoi-${part}.bin` })) })
     const ids: string[] = []
     for (const part of ['mini', 'photo']) ids.push(await upload($, room, `envoi-${part}.bin`))
-    await deliver($, to, `\u{1F4F7} Photo · ${size} · mini:${ids[0]} · photo:${ids[1]}`)
+    await deliver($, to, `\u{1F4F7} Photo · ${size} · mini:${ids[0]} · photo:${ids[1]}`, true)
     $.ui.toast('Photo envoyée')
   } catch (error) {
     $.ui.toast(`Photo non envoyée : ${String((error as Error)?.message ?? error)}`)
@@ -736,7 +749,7 @@ async function recordVoice($: EngineInterface, name: string) {
     const done = /^DONE (\d{1,3}) (\d{28})/m.exec(out)
     if (!done) throw new Error('le micro n’a pas démarré')
     await secret($, { sealFiles: [{ peer: to.peer, in: `${base}.wav`, out: 'envoi-voix.bin' }] })
-    await deliver($, to, `\u{1F3A4} Vocal · ${done[1]} s · onde:${done[2]} · voix:${await upload($, room, 'envoi-voix.bin')}`)
+    await deliver($, to, `\u{1F3A4} Vocal · ${done[1]} s · onde:${done[2]} · voix:${await upload($, room, 'envoi-voix.bin')}`, true)
     $.ui.toast('Vocal envoyé')
   } catch (error) {
     $.ui.toast(`Vocal non envoyé : ${String((error as Error)?.message ?? error)}`)
@@ -812,7 +825,7 @@ async function sendPrivate($: EngineInterface, name: string, typed: string) {
     const text = tidy(typed)
     if (!text) return
     if (new TextEncoder().encode(text).length > PRIVATE_MAX) throw new Error('message trop long')
-    await deliver($, await recipient($, name), text)
+    await deliver($, await recipient($, name), text, true)
     await update($, backA, () => 0)
     $.ui.toast('Message privé envoyé')
   } catch (error) {
@@ -982,7 +995,7 @@ export const register: Register = on => {
                   return [
                     gap,
                     <Box key={spot.key} height={0} flexGrow={spot.h} flexDirection="row" alignItems="center" justifyContent="center">
-                      <Button key={`page-${spot.key}`} label={spot.label} plain onPress={() => void update($, backA, was => (spot.key === 'older' ? was + scene.shown : 0))}>
+                      <Button key={`page-${spot.key}`} label={spot.label} plain onPress={() => void update($, backA, was => (spot.key === 'older' ? was + scene.shown : 0)).then(() => toBottom($, 100))}>
                         <el.Svg source={linkCard(spot)} alt={spot.label} width={spot.w} height={spot.h} />
                       </Button>
                     </Box>,
