@@ -10,3 +10,10 @@ Pour se parler entre personnes dans une session partagée (plugin `shared-sessio
 Tous les participants du salon voient ces messages, même ceux adressés à une seule personne. Ils passent par le serveur du plugin de partage, comme le reste de la session.
 
 Chez un invité, `salon` doit être installé **avant** `shared-session`, sinon les `@nom` partent aussi à Claude : si ce plugin est déjà là, désinstalle-le puis réinstalle-le après `salon`.
+
+## Photo de profil
+
+- `/photo` : choisis une image, elle remplace le rond de couleur à côté de ton nom chez tous ceux qui ont ce module (Windows).
+- `/photo off` : la retire.
+
+L'image est recadrée en carré et réduite à 96 × 96 avant l'envoi ; l'original et ses informations (lieu, date) ne partent pas. Elle passe par le serveur du plugin de partage, et elle est renvoyée à chaque nouveau salon que tu rejoins, jusqu'à `/photo off`.
