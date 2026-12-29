@@ -40,7 +40,7 @@ const MAX = 2000
 // Au plus autant d'anciens messages d'un coup, en rejoignant un salon.
 const CATCH_UP = 10
 // Les lignes que d'autres modules posent dans le chat ne sont pas des messages.
-const SIGNAL = /^(?:\u{1F3A4} Vocal \d|\u{1F3A8} Fond : |\u{1F5BC}\u{FE0F} Photo de profil · |\u{1FAAA} Bio · |\u{1F511} Clé · |\u{1F512} Privé · )/u
+const SIGNAL = /^(?:\u{1F3A4} Vocal \d|\u{1F3A8} Fond : |\u{1F5BC}\u{FE0F} (?:Photo de profil|Image) · |\u{1FAAA} Bio · |\u{1F511} Clé · |\u{1F512} Privé · )/u
 const KEY = /^\u{1F511} Clé · ([A-Za-z0-9+/]{96})$/u
 const PRIVATE = /^\u{1F512} Privé · (\S{1,80}) · ([A-Za-z0-9+/=]{80,1900})$/u
 const PRIVATE_MAX = 1200
@@ -863,7 +863,87 @@ async function sendPrivate($: EngineInterface, name: string, typed: string) {
   }
 }
 
+// Les images jointes à un message pour Claude. Le plugin de partage les transporte avec des outils absents de Windows :
+// elles passent donc par ici, sur le salon, juste avant le message.
+const modeA = atom({ plugin: 'shared-session', key: 'mode' } as const, 'idle')
+// Les images déjà remises à Claude.
+const takenA = atom({ plugin: 'salon', key: 'taken' } as const, [] as string[])
+const IMAGE = /^\u{1F5BC}\u{FE0F} Image · (png|jpg|gif|webp) · fichier:([0-9a-f]{64})$/u
+const IMAGE_MAX = 8_000_000
+const IMAGE_AGE = 30 * 60_000
+const KINDS: Record<string, string> = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp' }
+
+function picturesIn(content: unknown): { kind: string; base64: string }[] {
+  if (!Array.isArray(content)) return []
+  return content.flatMap((block: any) => {
+    const kind = block?.type === 'image' && block.source?.type === 'base64' ? KINDS[block.source.media_type] : undefined
+    return kind && typeof block.source.data === 'string' ? [{ kind, base64: block.source.data as string }] : []
+  })
+}
+
+// Invité : les images montent au salon avant que le message ne parte.
+async function sendPictures($: EngineInterface, content: unknown) {
+  const pictures = picturesIn(content)
+  if (!pictures.length) return
+  const room = await read($, roomA)
+  if (!room) return
+  for (const [i, { kind, base64 }] of pictures.slice(0, 5).entries()) {
+    try {
+      if (base64.length * 0.75 > IMAGE_MAX) throw new Error('elle dépasse 8 Mo')
+      const file = `envoi-image-${i}.${kind}`
+      const path = `${await folder($)}/${file}`
+      await $.fs.write(path, { base64 })
+      const id = await upload($, room, file)
+      await $.fs.remove(path).catch(() => {})
+      const failed = await post($, `\u{1F5BC}\u{FE0F} Image · ${kind} · fichier:${id}`)
+      if (failed) throw new Error(failed)
+    } catch (error) {
+      $.ui.toast(`Image non envoyée : ${String((error as Error)?.message ?? error)}`)
+    }
+  }
+}
+
+// Hôte : les images pas encore remises, d'une personne ou de toutes. Chacune n'est prise qu'une fois.
+const claimed = new Set<string>()
+async function takePictures($: EngineInterface, who?: string): Promise<string[]> {
+  const room = await read($, roomA)
+  if (!room || (await read($, modeA)) !== 'host' || (await $.session.info()).platform !== 'windows') return []
+  const taken = await read($, takenA)
+  const now = await $.clock.now()
+  const said: string[] = []
+  for (const line of await read($, chatA)) {
+    const found = IMAGE.exec(line.text)
+    const key = `${line.ts}:${found?.[2]}`
+    if (!found || line.seat === room.seat || (who !== undefined && line.who !== who) || now - line.ts > IMAGE_AGE || taken.includes(key) || claimed.has(key)) continue
+    claimed.add(key)
+    await update($, takenA, all => [...all, key].slice(-100))
+    const from = tidy(line.who).slice(0, 40)
+    const path = `${await folder($)}/image-${found[2]!.slice(0, 16)}.${found[1]}`
+    try {
+      await files($, room, `files/${found[2]}`, [`output = ${quoted(path)}`, `max-filesize = ${IMAGE_MAX}`])
+      said.push(`${from} a joint une image à son message. Elle est ici, à ouvrir avec l’outil Read : ${path}`)
+      $.clock.after(0, () => void $.session.append({ message: { type: 'system', content: [{ type: 'text', text: `\u{1F5BC}\u{FE0F} Image de ${from} reçue.` }] } }).catch(() => {}))
+    } catch {
+      said.push(`${from} a joint une image à son message, mais elle n’est pas arrivée : dis-lui de la renvoyer.`)
+    }
+  }
+  return said
+}
+
+// Une image arrivée sans son message, ou après lui, est quand même remise.
+function latePictures($: EngineInterface) {
+  $.clock.after(20_000, () =>
+    void takePictures($)
+      .then(async said => { if (said.length) await $.session.append({ message: { type: 'user', content: [{ type: 'text', text: said.join('\n') }] } }) })
+      .catch(error => $.ui.log(`salon, images : ${String((error as Error)?.message ?? error)}`, { to: 'debug' })))
+}
+
 export const register: Register = on => {
+  on('session.append', { door: 'prompt' }, async ($, e, next) => {
+    if (e.agentId === undefined && PERSON.has(e.origin.kind) && (await read($, modeA)) === 'guest') await sendPictures($, e.message.content).catch(() => {})
+    return next(e)
+  })
+
   on('session.start', async ($, e, next) => {
     const started = await next(e)
     await $.command.register({ name: 'dm', description: 'Écrire aux autres dans la conversation, sans faire répondre Claude', argumentHint: '<message>', immediate: true })
@@ -875,11 +955,15 @@ export const register: Register = on => {
     await update($, micA, () => null)
     await update($, hearingA, () => null)
     $.clock.after(0, () => (show($), sync($), readPrivate($)))
+    // Une image arrivée pendant un rechargement.
+    latePictures($)
     return started
   })
 
   on('state.set', { plugin: 'shared-session', key: 'chat' }, async ($, e, next) => {
     const set = await next(e)
+    const last = Array.isArray(e.value) ? (e.value.at(-1) as ChatLine | undefined) : undefined
+    if (last && IMAGE.test(last.text)) latePictures($)
     $.clock.after(0, () => (show($), sync($), readPrivate($)))
     return set
   })
@@ -1215,6 +1299,12 @@ export const register: Register = on => {
 
   // « @nom … » va à la personne et n'entre pas dans la conversation avec Claude.
   on('prompt.submit', async ($, e, next) => {
+    // Le message d'un invité, posé ici par le plugin de partage : « Nom: texte ».
+    if (e.origin.kind === 'plugin' && /^shared-session(?:@|$)/.test(e.origin.name)) {
+      const who = /^([^\n:]{1,40}): /.exec(e.text)?.[1]
+      const said = who ? await takePictures($, who).catch(() => []) : []
+      return next(said.length ? { ...e, context: [...(e.context ?? []), ...said] } : e)
+    }
     const text = tidy(e.text)
     if (!text.startsWith('@') || e.isMeta || !PERSON.has(e.origin.kind)) return next(e)
     const room = await read($, roomA)

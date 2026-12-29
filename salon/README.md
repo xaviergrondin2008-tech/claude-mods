@@ -11,6 +11,10 @@ Tous les participants du salon voient ces messages, même ceux adressés à une 
 
 Chez un invité, `salon` doit être installé **avant** `shared-session`, sinon les `@nom` partent aussi à Claude : si ce plugin est déjà là, désinstalle-le puis réinstalle-le après `salon`.
 
+## Images pour Claude
+
+Chez un invité sous Windows, une image jointe à un message (PNG, JPG, GIF ou WebP, 8 Mo au plus, 5 par message) arrive à Claude chez l'hôte. L'invité et l'hôte doivent avoir ce module. L'image passe par le serveur du partage, visible des participants, et reste dans le dossier de données du module chez l'hôte.
+
 ## Photo de profil
 
 - `/photo` : choisis une image, elle remplace le rond de couleur à côté de ton nom chez tous ceux qui ont ce module (Windows).
