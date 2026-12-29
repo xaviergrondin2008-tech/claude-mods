@@ -4,7 +4,11 @@ export type Person = { id: string; name: string; seats?: string[]; role?: 'host'
 /** Nom affiché par le partage → sa photo : l'id du fichier au salon et l'image (JPEG, base64). */
 export type Photos = Record<string, { id: string; jpeg: string }>
 /** Un message privé, déchiffré, gardé dans cette session seulement. */
-export type Private = { mine: boolean; text: string; ts: number; photo?: PrivatePhoto; id?: string }
+export type Private = { mine: boolean; text: string; ts: number; photo?: PrivatePhoto; voice?: PrivateVoice; id?: string }
+/** Un vocal privé : la clé publique de l'autre, le fichier chiffré au salon, sa durée, 28 niveaux de 0 à 9. */
+export type PrivateVoice = { peer: string; file: string; seconds: number; wave: string }
+/** Le micro du panneau : pour qui il est ouvert, et le nom de base de ses fichiers. */
+export type Mic = { phase: 'starting' | 'recording' | 'sending'; to: string; base: string }
 /** La photo ouverte en grand ; `jpeg` est la miniature, puis la vraie. */
 export type View = { line: Private; jpeg: string; w: number; h: number; sharp: boolean }
 /** Une photo privée : la clé publique de l'autre, les fichiers chiffrés au salon, la taille de la miniature. */
@@ -15,7 +19,7 @@ export type Seen = { room: string; ts: number }
 declare module 'claude-code' {
   interface PluginState {
     /** `told` : le salon qui a déjà reçu ma photo. */
-    salon: { seen: Seen | null; photos: Photos; told: string; bios: Record<string, string>; profile: string; keys: Record<string, string>; threads: Record<string, Private[]>; seenPrivate: Seen | null; asText: boolean; minis: Record<string, string>; erase: boolean; view: View | null }
+    salon: { seen: Seen | null; photos: Photos; told: string; bios: Record<string, string>; profile: string; keys: Record<string, string>; threads: Record<string, Private[]>; seenPrivate: Seen | null; asText: boolean; minis: Record<string, string>; erase: boolean; view: View | null; mic: Mic | null; hearing: { id: string; on: boolean } | null; emoji: boolean }
     // Lus seulement : l'état du plugin de partage et les surnoms choisis ici.
     'shared-session': { room: Room | null; people: Person[]; chat: ChatLine[]; working: { by: string } | null; policy: { approvals: string }; trusted: { seat: string }[] }
     surnom: { names: Record<string, string> }

@@ -2,7 +2,7 @@ import type { Private } from '../types'
 
 // La discussion privée, dessinée d'un bloc : fond lumineux, bulles de verre, photos.
 // Tout texte passe par `esc` ; rien ici ne parle à l'extérieur.
-export type Scene = { name: string; under: string; online: boolean; bio: string; busy: boolean; photo: string; thread: Private[] | null; now: number; minis?: Record<string, string>; note?: string }
+export type Scene = { name: string; under: string; online: boolean; bio: string; busy: boolean; photo: string; thread: Private[] | null; now: number; minis?: Record<string, string>; note?: string; tall?: boolean; cards?: boolean }
 
 const W = 400
 const PAD = 16
@@ -107,7 +107,8 @@ function face(id: string, jpeg: string, name: string, cx: number, cy: number, r:
 const SAME = 5 * 60_000
 
 // La plaque du bas, où le panneau pose le champ et les boutons : sa hauteur, marges comprises.
-const DOCK = 148
+const SHORT = 148
+const TALL = 196
 
 // Où se trouve chaque message dans le dessin, pour poser dessus ce qui se clique.
 export type Spot = { line: Private; x: number; y: number; w: number; h: number; tail: boolean }
@@ -117,6 +118,17 @@ const image = (jpeg: string, w: number, h: number, fit: 'slice' | 'meet') => `<i
 // Une photo de la discussion, seule, à la même forme que sa bulle.
 export const shot = (jpeg: string, s: Spot) => svg(s.w, s.h, `<clipPath id="c"><path d="${bubble(0, 0, s.w, s.h, s.line.mine, s.tail)}"/></clipPath>${image(jpeg, s.w, s.h, 'slice')}`)
 export const large = (jpeg: string, w: number, h: number) => svg(w, h, `<clipPath id="c"><rect width="${w}" height="${h}" rx="16"/></clipPath>${image(jpeg, w, h, 'meet')}`)
+const time = (seconds: number) => `${Math.floor(seconds / 60)}:${two(seconds % 60)}`
+const VOICE_W = 232
+const VOICE_H = 52
+// Le bouton et l'onde d'un vocal. Pendant l'écoute, l'onde se remplit au rythme du son.
+function sound(id: string, x: number, y: number, seconds: number, wave: string, playing: boolean): string {
+  const bars = [...wave].map((level, i) => { const tall = 4 + Number(level) * 2.4; return `<rect x="${x + 50 + i * 4.6}" y="${y + 26 - tall / 2}" width="2.8" height="${tall}" rx="1.4"/>` }).join('')
+  const icon = playing ? `<rect x="${x + 20}" y="${y + 19}" width="4.5" height="14" rx="1.5"/><rect x="${x + 28}" y="${y + 19}" width="4.5" height="14" rx="1.5"/>` : `<path d="M${x + 22} ${y + 18.5}v15l12-7.5z" stroke="#4a32c4" stroke-width="1.5" stroke-linejoin="round"/>`
+  const fill = playing ? `<clipPath id="${id}"><rect x="${x + 48}" y="${y}" width="0" height="52"><animate attributeName="width" from="0" to="132" dur="${seconds}s" fill="freeze"/></rect></clipPath><g fill="#fff" fill-opacity=".45">${bars}</g><g fill="#fff" clip-path="url(#${id})">${bars}</g>` : `<g fill="#fff">${bars}</g>`
+  return `<circle cx="${x + 26}" cy="${y + 26}" r="16" fill="#fff"/><g fill="#4a32c4">${icon}</g>${fill}<text x="${x + VOICE_W - 14}" y="${y + 30.5}" font-size="12" fill="#fff" text-anchor="end">${time(seconds)}</text>`
+}
+export const voiceCard = (s: Spot, playing: boolean) => svg(s.w, s.h, `<g ${FONT}>${sound('lu', 0, 0, s.line.voice!.seconds, s.line.voice!.wave, playing)}</g>`)
 export const CROSS = svg(24, 24, '<circle cx="12" cy="12" r="11" fill="#e5484d" stroke="#fff" stroke-opacity=".6"/><path d="M8 8l8 8M16 8l-8 8" stroke="#fff" stroke-width="2" stroke-linecap="round"/>')
 
 export function discussion(s: Scene): { source: string; width: number; height: number; dock: number; spots: Spot[] } {
@@ -170,6 +182,11 @@ export function discussion(s: Scene): { source: string; width: number; height: n
         spots.push({ line, x, y, w, h, tail: last })
         pictures.push({ at: out.length, id: line.photo.mini, x, y, w, h })
         out.push(`<path d="${shape}" fill="url(#glass)"/><text x="${x + w / 2}" y="${y + h / 2 + 8}" font-size="22" text-anchor="middle">📷</text>`, `<path d="${shape}" fill="none" stroke="url(#edge)" stroke-width="1.5"/>`)
+      } else if (line.voice) {
+        h = VOICE_H
+        const x = line.mine ? W - PAD - VOICE_W : left
+        spots.push({ line, x, y, w: VOICE_W, h, tail: last })
+        out.push(`<path d="${bubble(x, y, VOICE_W, h, line.mine, last)}" fill="url(#${line.mine ? 'mine' : 'glass'})" stroke="url(#edge)"/>${s.cards ? '' : sound('', x, y, line.voice.seconds, line.voice.wave, false)}`)
       } else if (big) {
         h = 48
         const w = Math.ceil(widthOf(line.text.trim(), 38))
@@ -196,6 +213,7 @@ export function discussion(s: Scene): { source: string; width: number; height: n
     out.push(`<text x="${W / 2}" y="${Math.ceil(y) + 8}" font-size="11" text-anchor="middle" fill-opacity=".7">${esc(s.note)}</text>`)
     y += 10
   }
+  const DOCK = s.tall ? TALL : SHORT
   // Le panneau place le bas en pourcentage entier de la hauteur : la hauteur s'y ajuste.
   const dock = Math.ceil((100 * DOCK) / (y + DOCK))
   const height = Math.ceil((y * 100) / (100 - dock))

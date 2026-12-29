@@ -34,7 +34,7 @@ function Get-Tag($keys, [string]$from, [string]$to, [byte[]]$body) { , (Get-Mac 
 
 # Les photos : meme chiffrement, avec une signature a part pour qu'une photo ne passe pas pour un message.
 # Seuls des noms de fichiers sont donnes, toujours dans le dossier du module.
-function Get-Place([string]$name) { if ($name -notmatch '^[a-z0-9-]{1,80}\.(jpg|bin)$') { throw 'nom' }; Join-Path $Dir $name }
+function Get-Place([string]$name) { if ($name -notmatch '^[a-z0-9-]{1,80}\.(jpg|wav|bin)$') { throw 'nom' }; Join-Path $Dir $name }
 function Get-FileTag($keys, [string]$from, [string]$to, [byte[]]$all, [int]$length) {
   $h = New-Object System.Security.Cryptography.HMACSHA256 (, $keys.mac)
   try {

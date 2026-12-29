@@ -1,8 +1,8 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import { CROSS, discussion, large, shot } from './discussion'
-import type { ChatLine, Person, Photos, Private, PrivatePhoto, Room, Seen, View } from '../types'
+import { CROSS, discussion, large, shot, voiceCard } from './discussion'
+import type { ChatLine, Mic, Person, Photos, Private, PrivatePhoto, PrivateVoice, Room, Seen, View } from '../types'
 
 const seenA = atom({ plugin: 'salon', key: 'seen' } as const, null as Seen | null)
 const photosA = atom({ plugin: 'salon', key: 'photos' } as const, {} as Photos)
@@ -16,6 +16,11 @@ const threadsA = atom({ plugin: 'salon', key: 'threads' } as const, {} as Record
 const seenPrivateA = atom({ plugin: 'salon', key: 'seenPrivate' } as const, null as Seen | null)
 // Fichier de la miniature au salon → l'image, déchiffrée (JPEG, base64).
 const minisA = atom({ plugin: 'salon', key: 'minis' } as const, {} as Record<string, string>)
+// Le micro, le vocal en écoute, et la rangée d'emojis.
+const micA = atom({ plugin: 'salon', key: 'mic' } as const, null as Mic | null)
+const hearingA = atom({ plugin: 'salon', key: 'hearing' } as const, null as { id: string; on: boolean } | null)
+const emojiA = atom({ plugin: 'salon', key: 'emoji' } as const, false)
+const EMOJIS = [['😂', '❤️', '🔥', '👍', '😭', '😍', '💀', '🥶'], ['😎', '😡', '🙏', '👀', '🎉', '💯', '👋', '🤝']]
 // Le mode « supprimer », et la photo ouverte en grand.
 const eraseA = atom({ plugin: 'salon', key: 'erase' } as const, false)
 const viewA = atom({ plugin: 'salon', key: 'view' } as const, null as View | null)
@@ -194,9 +199,12 @@ async function titleOf($: EngineInterface, p: Person): Promise<string> {
 
 // Appelé par un clic : le panneau s'ouvre avant toute attente.
 async function openProfile($: EngineInterface, name: string) {
+  const before = await read($, profileA)
   const opened = $.ui.open({ id: PROFILE, title: 'Profil', closeOnEscape: true })
   await update($, profileA, () => name)
   await update($, eraseA, () => false)
+  await update($, emojiA, () => false)
+  if (before !== name) await stopMic($, false)
   await opened
 }
 
@@ -305,24 +313,29 @@ const ID = 22
 const ERASED = /^\u{1F5D1}\u{FE0F} Supprimé · ([A-Za-z0-9+/]{22})$/u
 const HIDDEN_MAX = 300
 const PICTURE = /^\u{1F4F7} Photo · (\d{1,3})x(\d{1,3}) · mini:([0-9a-f]{64}) · photo:([0-9a-f]{64})$/u
+const VOICE = /^\u{1F3A4} Vocal · (\d{1,3}) s · onde:(\d{28}) · voix:([0-9a-f]{64})$/u
+const VOICE_SECONDS = 120
+const VOICE_FILE_MAX = 5_000_000
 const MINI_MAX = 16_000
 const FULL_MAX = 4_000_000
 const MINIS = 12
 // Un message privé lu : du texte, ou une photo rangée au salon.
-function readLine(text: string, peer: string): { text: string; photo?: PrivatePhoto } {
+function readLine(text: string, peer: string): { text: string; photo?: PrivatePhoto; voice?: PrivateVoice } {
+  const [, seconds, wave, file] = VOICE.exec(text) ?? []
+  if (wave && file && Number(seconds)) return { text: `\u{1F3A4} Vocal de ${Number(seconds)} s`, voice: { peer, file, seconds: Number(seconds), wave } }
   const [, w, h, mini, full] = PICTURE.exec(text) ?? []
   if (!mini || !full || !Number(w) || !Number(h)) return { text }
   return { text: '\u{1F4F7} Photo', photo: { peer, mini, full, w: Number(w), h: Number(h) } }
 }
 
 // Prend un fichier chiffré du salon et le déchiffre dans le dossier du module.
-async function fetchPhoto($: EngineInterface, id: string, photo: PrivatePhoto, mine: boolean, max: number): Promise<string> {
+async function fetchPhoto($: EngineInterface, id: string, from: { peer: string }, mine: boolean, max: number, kind = 'jpg'): Promise<string> {
   const room = await read($, roomA)
   if (!room) throw new Error('la conversation n’est plus partagée')
   const name = `recu-${id.slice(0, 32)}`
   await files($, room, `files/${id}`, [`output = ${quoted(`${await folder($)}/${name}.bin`)}`, `max-filesize = ${max}`], 120)
-  await secret($, { openFile: { peer: photo.peer, mine, in: `${name}.bin`, out: `${name}.jpg` } })
-  return `${name}.jpg`
+  await secret($, { openFile: { peer: from.peer, mine, in: `${name}.bin`, out: `${name}.${kind}` } })
+  return `${name}.${kind}`
 }
 
 // Les miniatures des dernières photos ; une qui échoue est retentée deux fois, pas plus.
@@ -479,18 +492,81 @@ async function sendPhoto($: EngineInterface, name: string) {
     $.ui.toast('Envoi de la photo…')
     await secret($, { sealFiles: ['photo', 'mini'].map(part => ({ peer: to.peer, in: `envoi-${part}.jpg`, out: `envoi-${part}.bin` })) })
     const ids: string[] = []
-    for (const part of ['mini', 'photo']) {
-      const answer = await files($, room, 'files', ['request = "POST"', `header = ${quoted('x-file-name: prive.bin')}`, `header = ${quoted('content-type: application/octet-stream')}`, `data-binary = ${quoted(`@${await folder($)}/envoi-${part}.bin`)}`], 120)
-      const id = String((JSON.parse(answer) as { id?: unknown }).id ?? '')
-      if (!/^[0-9a-f]{64}$/.test(id)) throw new Error('réponse inattendue du serveur')
-      ids.push(id)
-    }
+    for (const part of ['mini', 'photo']) ids.push(await upload($, room, `envoi-${part}.bin`))
     await deliver($, to, `\u{1F4F7} Photo · ${size} · mini:${ids[0]} · photo:${ids[1]}`)
     $.ui.toast('Photo envoyée')
   } catch (error) {
     $.ui.toast(`Photo non envoyée : ${String((error as Error)?.message ?? error)}`)
   } finally {
     sending = false
+  }
+}
+
+// Envoie un fichier déjà chiffré du dossier du module ; répond son numéro au salon.
+async function upload($: EngineInterface, room: Room, file: string): Promise<string> {
+  const answer = await files($, room, 'files', ['request = "POST"', `header = ${quoted('x-file-name: prive.bin')}`, `header = ${quoted('content-type: application/octet-stream')}`, `data-binary = ${quoted(`@${await folder($)}/${file}`)}`], 120)
+  const id = String((JSON.parse(answer) as { id?: unknown }).id ?? '')
+  if (!/^[0-9a-f]{64}$/.test(id)) throw new Error('réponse inattendue du serveur')
+  return id
+}
+
+// Le micro ne s'ouvre que sur un clic, et se ferme à l'envoi, à l'annulation, à la limite ou avec le profil.
+async function recordVoice($: EngineInterface, name: string) {
+  if (await read($, micA)) return
+  const base = `envoi-voix-${await $.clock.now()}`
+  await update($, micA, () => ({ phase: 'starting', to: name, base }) as Mic)
+  try {
+    const to = await recipient($, name)
+    const room = await read($, roomA)
+    if (!room) throw new Error('la conversation n’est pas partagée')
+    let out = ''
+    for await (const { stream, text } of $.process.spawn({ argv: [...PS, `${$.plugin.root}/scripts/voix.ps1`, '-Dir', await folder($), '-Rec', base, '-Max', String(VOICE_SECONDS)] })) {
+      if (stream !== 'stderr') out += text
+      if (/^REC/m.test(out) && (await read($, micA))?.phase === 'starting') await update($, micA, was => was && { ...was, phase: 'recording' as const })
+    }
+    if (/^CANCEL/m.test(out)) return
+    if (/^LIMIT/m.test(out)) throw new Error(`${VOICE_SECONDS / 60} minutes au plus`)
+    const done = /^DONE (\d{1,3}) (\d{28})/m.exec(out)
+    if (!done) throw new Error('le micro n’a pas démarré')
+    await secret($, { sealFiles: [{ peer: to.peer, in: `${base}.wav`, out: `${base}.bin` }] })
+    await deliver($, to, `\u{1F3A4} Vocal · ${done[1]} s · onde:${done[2]} · voix:${await upload($, room, `${base}.bin`)}`)
+    $.ui.toast('Vocal envoyé')
+  } catch (error) {
+    $.ui.toast(`Vocal non envoyé : ${String((error as Error)?.message ?? error)}`)
+  } finally {
+    await update($, micA, () => null)
+  }
+}
+
+async function stopMic($: EngineInterface, send: boolean) {
+  const mic = await read($, micA)
+  if (!mic || mic.phase === 'sending' || (send && mic.phase !== 'recording')) return
+  await $.fs.write(`${await folder($)}/${mic.base}.${send ? 'stop' : 'annule'}`, 'x')
+  await update($, micA, was => was && { ...was, phase: 'sending' as const })
+}
+
+// Un clic écoute, un deuxième arrête.
+async function hear($: EngineInterface, line: Private) {
+  const voice = line.voice!
+  const name = `recu-${voice.file.slice(0, 32)}`
+  const now = await read($, hearingA)
+  if (now) {
+    if (now.id === voice.file && now.on) await $.fs.write(`${await folder($)}/${name}.stop`, 'x')
+    return
+  }
+  await update($, hearingA, () => ({ id: voice.file, on: false }))
+  try {
+    await fetchPhoto($, voice.file, voice, line.mine, VOICE_FILE_MAX, 'wav')
+    let out = ''
+    for await (const { stream, text } of $.process.spawn({ argv: [...PS, `${$.plugin.root}/scripts/voix.ps1`, '-Dir', await folder($), '-Play', name] })) {
+      if (stream !== 'stderr') out += text
+      if (/^PLAY/m.test(out) && !(await read($, hearingA))?.on) await update($, hearingA, () => ({ id: voice.file, on: true }))
+    }
+    if (!/^END/m.test(out)) throw new Error('le son ne se lit pas')
+  } catch (error) {
+    $.ui.toast(`Écoute impossible : ${String((error as Error)?.message ?? error)}`)
+  } finally {
+    await update($, hearingA, () => null)
   }
 }
 
@@ -542,6 +618,10 @@ export const register: Register = on => {
     await $.command.register({ name: 'dm', description: 'Écrire aux autres dans la conversation, sans faire répondre Claude', argumentHint: '<message>', immediate: true })
     await $.command.register({ name: 'photo', description: 'Choisir ta photo de profil dans la session partagée', argumentHint: '[chemin de l’image | off]', immediate: true })
     await $.command.register({ name: 'profil', description: 'Voir ton profil, ou changer ta bio', argumentHint: '[ta bio | off]', immediate: true })
+    // Un rechargement a coupé le micro et l'écoute, s'il y en avait.
+    await stopMic($, false).catch(() => {})
+    await update($, micA, () => null)
+    await update($, hearingA, () => null)
     $.clock.after(0, () => (show($), sync($), readPrivate($)))
     return started
   })
@@ -550,6 +630,12 @@ export const register: Register = on => {
     const set = await next(e)
     $.clock.after(0, () => (show($), sync($), readPrivate($)))
     return set
+  })
+
+  // Fermer le profil ferme aussi le micro.
+  on('ui.close', { id: 'salon-profil' }, async ($, e, next) => {
+    await stopMic($, false).catch(() => {})
+    return next(e)
   })
 
   on('command.run', { command: 'photo' }, async ($, e) => {
@@ -610,7 +696,10 @@ export const register: Register = on => {
     const under = `${person.online ? 'Connecté' : 'Pas connecté'} · ${title}${nick ? ` · ${name}` : ''}`
     const erasing = !me && thread.length > 0 && (await read($, eraseA))
     const minis = await read($, minisA)
-    const scene = plainText ? null : discussion({ name: shown, under, online: Boolean(person.online), bio: bio || (me ? 'Pas encore de bio : écris la tienne.' : ''), busy, photo: photo?.jpeg ?? '', thread: me ? null : thread, minis, note: me ? '' : erasing ? 'Les tiens s’effacent pour vous deux, les siens chez toi' : '\u{1F512} Lisible sur vos deux PC seulement', now: await $.clock.now() })
+    const mic = await read($, micA)
+    const hearing = await read($, hearingA)
+    const emoji = !me && reachable && !mic && (await read($, emojiA))
+    const scene = plainText ? null : discussion({ name: shown, under, online: Boolean(person.online), bio: bio || (me ? 'Pas encore de bio : écris la tienne.' : ''), busy, photo: photo?.jpeg ?? '', thread: me ? null : thread, minis, cards: !erasing, tall: emoji, note: me ? '' : erasing ? 'Les tiens s’effacent pour vous deux, les siens chez toi' : '\u{1F512} Lisible sur vos deux PC seulement', now: await $.clock.now() })
     const link = (key: string, label: string, run: () => void) => (
       <Button key={key} label={label} plain onPress={run}>
         <Text color="#ffffff" size="caption">{label}</Text>
@@ -642,15 +731,34 @@ export const register: Register = on => {
         ) : (
           <Text color="#ffffff">Cette personne doit mettre à jour le module salon pour recevoir tes messages privés.</Text>
         )}
+        {emoji ? EMOJIS.map((row, i) => (
+          <Box key={`emojis-${i}`} flexDirection="row" justifyContent="space-between">
+            {row.map(sign => (
+              <Button key={`emoji-${sign}`} label={`Envoyer ${sign}`} plain onPress={() => $.clock.after(0, () => void sendPrivate($, name, sign))}>
+                <Text size="heading">{sign}</Text>
+              </Button>
+            ))}
+          </Box>
+        )) : null}
+        {mic ? (
+          <Box flexDirection="row" gap={1} justifyContent="space-between" alignItems="center">
+            <Text color={mic.phase === 'recording' ? '#ff8d92' : '#cfc8f2'} size="caption">{mic.phase === 'recording' ? '● Le micro enregistre' : mic.phase === 'starting' ? 'Ouverture du micro…' : 'Un instant…'}</Text>
+            {mic.phase === 'recording' ? link('vocal-envoyer', 'Envoyer', () => $.clock.after(0, () => void stopMic($, true).catch(() => $.ui.toast('Le vocal ne s’arrête pas')))) : null}
+            {mic.phase === 'recording' ? link('vocal-annuler', 'Annuler', () => $.clock.after(0, () => void stopMic($, false).catch(() => $.ui.toast('Le vocal ne s’arrête pas')))) : null}
+          </Box>
+        ) : (
         <Box flexDirection="row" gap={1} justifyContent="space-between" alignItems="center">
+          {reachable ? link('envoi-vocal', '\u{1F3A4} Vocal', () => $.clock.after(0, () => void recordVoice($, name))) : null}
+          {reachable ? link('emojis', emoji ? 'Fermer' : '😀 Emoji', () => void update($, emojiA, was => !was)) : null}
           {reachable ? link('envoi-photo', '\u{1F4F7} Photo', () => $.clock.after(0, () => void sendPhoto($, name))) : null}
           {thread.length ? link('supprimer', erasing ? 'Terminé' : 'Supprimer', () => void update($, eraseA, was => !was)) : null}
-          {thread.length && 'Svg' in el ? link('texte', plainText ? 'Voir les bulles' : 'Copier du texte', () => void update($, asTextA, was => !was)) : null}
+          {thread.length && 'Svg' in el ? link('texte', plainText ? 'Bulles' : 'Copier', () => void update($, asTextA, was => !was)) : null}
         </Box>
+        )}
       </Box>
     )
     if (scene && 'Svg' in el) {
-      const spots = scene.spots.filter(spot => (erasing ? spot.line.id : spot.line.photo))
+      const spots = scene.spots.filter(spot => (erasing ? spot.line.id : spot.line.photo || spot.line.voice))
       const alt = [`${shown}, ${under}`, bio, ...thread.slice(-10).map(line => `${line.mine ? 'Toi' : shown} : ${line.text}`)].filter(Boolean).join('\n')
       return (
         <Box flexDirection="column" alignItems="center" paddingY={1}>
@@ -672,6 +780,10 @@ export const register: Register = on => {
                       {erasing ? (
                         <Button key={`efface-${line.ts}`} label="Supprimer ce message" plain onPress={() => $.clock.after(0, () => void erase($, name, line))}>
                           <el.Svg source={CROSS} alt="Supprimer ce message" width={24} height={24} />
+                        </Button>
+                      ) : line.voice ? (
+                        <Button key={`ecoute-${line.ts}`} label="Écouter le vocal" plain onPress={() => $.clock.after(0, () => void hear($, line))}>
+                          <el.Svg source={voiceCard(spot, Boolean(hearing?.on && hearing.id === line.voice.file))} alt={line.text} width={w} height={tall} />
                         </Button>
                       ) : (
                         <Button key={`grand-${line.ts}`} label="Voir la photo en grand" plain onPress={() => viewPhoto($, line)}>
@@ -701,7 +813,7 @@ export const register: Register = on => {
           {thread.slice(-20).map(line => (
             <Box key={`mp-${line.ts}`} flexDirection="column">
               <Text color="#b9a8ff" size="caption">{line.mine ? 'Toi' : shown}</Text>
-              {line.photo ? link(`photo-${line.ts}`, '\u{1F4F7} Voir la photo', () => void viewPhoto($, line)) : <Text color="#ffffff">{line.text}</Text>}
+              {line.photo ? link(`photo-${line.ts}`, '\u{1F4F7} Voir la photo', () => void viewPhoto($, line)) : line.voice ? link(`ecoute-${line.ts}`, `▶ ${line.text}`, () => $.clock.after(0, () => void hear($, line))) : <Text color="#ffffff">{line.text}</Text>}
               {erasing && line.id ? link(`efface-${line.ts}`, '✕ Supprimer', () => $.clock.after(0, () => void erase($, name, line))) : null}
             </Box>
           ))}
