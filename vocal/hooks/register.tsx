@@ -5,11 +5,16 @@ import type { Phase } from '../types'
 
 const phaseA = atom({ plugin: 'vocal', key: 'phase' } as const, 'idle' as Phase)
 const playingA = atom({ plugin: 'vocal', key: 'playing' } as const, null as string | null)
+// L'heure, au salon, du dernier vocal déjà mis dans la conversation.
+const seenA = atom({ plugin: 'vocal', key: 'seen' } as const, 0)
 const roomA = atom({ plugin: 'shared-session', key: 'room' } as const, null)
 const chatA = atom({ plugin: 'shared-session', key: 'chat' } as const, [])
 
 const MAX_SECONDS = 120
 const MARK = /^🎤 Vocal (\d{1,3}) s · vocal:([0-9a-f]{64})$/u
+// La ligne d'un vocal dans la conversation : son texte porte tout ce qu'il faut pour l'écouter.
+const ROW = 'message-vocal'
+const LINE = /^\u{1F3A4} (.{1,60}) · (\d{1,3}) s · vocal:([0-9a-f]{64})$/u
 const PS = ['powershell.exe', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File']
 
 type $ = EngineInterface
@@ -129,6 +134,28 @@ async function listen($: $, id: string) {
   }
 }
 
+// Les vocaux arrivés depuis la dernière fois, les siens compris, chacun à sa
+// place dans la conversation. L'un après l'autre, dans l'ordre du salon.
+let placing: Promise<void> = Promise.resolve()
+function place($: $) {
+  placing = placing
+    .then(async () => {
+      const room = await read($, roomA)
+      for (const line of await read($, chatA)) {
+        const found = MARK.exec(line.text)
+        if (!found || line.ts <= (await read($, seenA))) continue
+        await update($, seenA, () => line.ts, { lasts: 'transcript' })
+        const who = line.seat === room?.seat ? 'Toi' : line.who.replace(/[\r\n·]/g, ' ').trim().slice(0, 40) || 'Quelqu’un'
+        await $.command.run({ command: ROW, args: `${who} · ${found[1]} s · vocal:${found[2]}` })
+      }
+    })
+    .catch(error => $.ui.toast(`Vocal non affiché : ${String((error as Error)?.message ?? error)}`))
+}
+
+const clock = (seconds: number) => `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`
+// Un dessin d'onde propre à chaque vocal, tiré de son identifiant.
+const wave = (id: string) => [...id.slice(0, 24)].map(c => '▁▂▃▄▅▆▇█'[parseInt(c, 16) >> 1]).join('')
+
 // Un clic doit répondre en moins de 10 s : le travail part d'un minuteur à lui.
 function later($: $, work: () => Promise<unknown>) {
   $.clock.after(0, () => void work().catch(error => $.ui.toast(`Vocal : ${String((error as Error)?.message ?? error)}`)))
@@ -141,6 +168,8 @@ export const register: Register = on => {
     await update($, phaseA, () => 'idle' as Phase)
     await update($, playingA, () => null)
     await $.command.register({ name: 'vocal', description: 'Enregistrer un message vocal, puis l’envoyer' })
+    await $.command.register({ name: ROW, description: 'Affiche un vocal reçu', isHidden: true, immediate: true })
+    $.clock.after(0, () => place($))
     return started
   })
 
@@ -152,17 +181,41 @@ export const register: Register = on => {
     return { text: (await record($)) ?? 'Micro ouvert. Appuie sur Envoyer, ou retape /vocal, pour envoyer.' }
   })
 
+  on('state.set', { plugin: 'shared-session', key: 'chat' }, async ($, e, next) => {
+    const set = await next(e)
+    $.clock.after(0, () => place($))
+    return set
+  })
+
+  on('command.run', { command: 'message-vocal' }, ($, e) => ({ text: `\u{1F3A4} ${e.args}`, isTextDisplayOnly: true }))
+
+  // L'écho de la commande n'apprend rien : la ligne du vocal suffit.
+  on('ui.render', { component: 'UserMessage' }, ($, e, next) => {
+    if (!/^\/(vocal:)?message-vocal /.test(e.props.text)) return next(e)
+    const { Box } = $.ui.resolve(e)
+    return <Box />
+  })
+
+  on('ui.render', { component: 'CommandOutput', props: { command: ['message-vocal', 'vocal:message-vocal'] } }, async ($, e, next) => {
+    const found = LINE.exec(e.props.text.trim())
+    if (!found) return next(e)
+    const [, who, seconds, id] = found as unknown as [string, string, string, string]
+    const playing = (await read($, playingA)) === id
+    const { Box, Button, Text } = $.ui.resolve(e)
+    return (
+      <Box gap="sm" alignItems="center">
+        <Button key="play" label={playing ? '♪' : '▶'} onPress={() => later($, () => listen($, id))} />
+        <Text bold>{`\u{1F3A4} ${who}`}</Text>
+        <Text color={playing ? 'success' : 'claude'}>{wave(id)}</Text>
+        <Text dimColor>{clock(Number(seconds))}</Text>
+      </Box>
+    )
+  })
+
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     const room = await read($, roomA)
     if (!room) return next(e)
     const phase = await read($, phaseA)
-    const playing = await read($, playingA)
-    const vocals = (await read($, chatA))
-      .flatMap(line => {
-        const found = MARK.exec(line.text)
-        return found && line.seat !== room.seat ? [{ who: line.who, seconds: found[1]!, id: found[2]!, ts: line.ts }] : []
-      })
-      .slice(-3)
     const { Box, Button, Text } = $.ui.resolve(e)
     return (
       <Box gap="sm" flexWrap="wrap">
@@ -181,9 +234,6 @@ export const register: Register = on => {
         {phase === 'recording' && <Button key="send" label="Envoyer" onPress={() => later($, () => finish($, true))} />}
         {phase === 'recording' && <Button key="cancel" label="Annuler" onPress={() => later($, () => finish($, false))} />}
         {phase === 'sending' && <Text dimColor>Un instant…</Text>}
-        {vocals.map(v => (
-          <Button key={`play-${v.ts}`} label={playing === v.id ? `♪ ${v.who}…` : `▶ ${v.who} (${v.seconds} s)`} onPress={() => later($, () => listen($, v.id))} />
-        ))}
       </Box>
     )
   })
