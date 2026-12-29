@@ -2,7 +2,7 @@ import type { Private } from '../types'
 
 // La discussion privée, dessinée d'un bloc : fond lumineux, bulles de verre, photos.
 // Tout texte passe par `esc` ; rien ici ne parle à l'extérieur.
-export type Scene = { name: string; under: string; online: boolean; bio: string; busy: boolean; photo: string; thread: Private[] | null; now: number; minis?: Record<string, string>; note?: string; tall?: boolean; cards?: boolean; newer?: boolean; picking?: string; clear?: boolean }
+export type Scene = { name: string; under: string; online: boolean; bio: string; busy: boolean; photo: string; thread: Private[] | null; now: number; minis?: Record<string, string>; note?: string; tall?: boolean; cards?: boolean; newer?: boolean; picking?: string }
 
 const W = 400
 const PAD = 16
@@ -125,9 +125,9 @@ const VOICE_H = 52
 // Le bouton et l'onde d'un vocal. Pendant l'écoute, l'onde se remplit au rythme du son.
 function sound(id: string, x: number, y: number, seconds: number, wave: string, playing: boolean): string {
   const bars = [...wave].map((level, i) => { const tall = 4 + Number(level) * 2.4; return `<rect x="${x + 50 + i * 4.6}" y="${y + 26 - tall / 2}" width="2.8" height="${tall}" rx="1.4"/>` }).join('')
-  const icon = playing ? `<rect x="${x + 20}" y="${y + 19}" width="4.5" height="14" rx="1.5"/><rect x="${x + 28}" y="${y + 19}" width="4.5" height="14" rx="1.5"/>` : `<path d="M${x + 22} ${y + 18.5}v15l12-7.5z" stroke="#24242c" stroke-width="1.5" stroke-linejoin="round"/>`
+  const icon = playing ? `<rect x="${x + 20}" y="${y + 19}" width="4.5" height="14" rx="1.5"/><rect x="${x + 28}" y="${y + 19}" width="4.5" height="14" rx="1.5"/>` : `<path d="M${x + 22} ${y + 18.5}v15l12-7.5z" stroke="#4a32c4" stroke-width="1.5" stroke-linejoin="round"/>`
   const fill = playing ? `<clipPath id="${id}"><rect x="${x + 48}" y="${y}" width="0" height="52"><animate attributeName="width" from="0" to="132" dur="${seconds}s" fill="freeze"/></rect></clipPath><g fill="#fff" fill-opacity=".45">${bars}</g><g fill="#fff" clip-path="url(#${id})">${bars}</g>` : `<g fill="#fff">${bars}</g>`
-  return `<circle cx="${x + 26}" cy="${y + 26}" r="16" fill="#fff"/><g fill="#24242c">${icon}</g>${fill}<text x="${x + VOICE_W - 14}" y="${y + 30.5}" font-size="12" fill="#fff" text-anchor="end">${time(seconds)}</text>`
+  return `<circle cx="${x + 26}" cy="${y + 26}" r="16" fill="#fff"/><g fill="#4a32c4">${icon}</g>${fill}<text x="${x + VOICE_W - 14}" y="${y + 30.5}" font-size="12" fill="#fff" text-anchor="end">${time(seconds)}</text>`
 }
 export const voiceCard = (s: Spot, playing: boolean) => svg(s.w, s.h, `<g ${FONT}>${sound('lu', 0, 0, s.line.voice!.seconds, s.line.voice!.wave, playing)}</g>`)
 // Le choix d'une réaction, sous le message touché.
@@ -138,7 +138,7 @@ export const SMILE = svg(24, 24, '<g fill="none" stroke="#fff" stroke-opacity=".
 
 // Les pastilles pour remonter ou redescendre dans l'historique.
 export type Link = { key: 'older' | 'newer'; label: string; x: number; y: number; w: number; h: number }
-const pill = (label: string, x: number, y: number, w: number) => `<rect x="${x + 0.5}" y="${y + 0.5}" width="${w - 1}" height="27" rx="13.5" fill="#3a3a46" stroke="#fff" stroke-opacity=".4"/><text x="${x + w / 2}" y="${y + 18.5}" font-size="12" fill="#fff" text-anchor="middle">${label}</text>`
+const pill = (label: string, x: number, y: number, w: number) => `<rect x="${x + 0.5}" y="${y + 0.5}" width="${w - 1}" height="27" rx="13.5" fill="#5b45c9" stroke="#fff" stroke-opacity=".4"/><text x="${x + w / 2}" y="${y + 18.5}" font-size="12" fill="#fff" text-anchor="middle">${label}</text>`
 export const linkCard = (l: Link) => svg(l.w, l.h, `<g ${FONT}>${pill(l.label, 0, 0, l.w)}</g>`)
 export const CROSS = svg(24, 24, '<circle cx="12" cy="12" r="11" fill="#e5484d" stroke="#fff" stroke-opacity=".6"/><path d="M8 8l8 8M16 8l-8 8" stroke="#fff" stroke-width="2" stroke-linecap="round"/>')
 
@@ -159,7 +159,7 @@ export function discussion(s: Scene): { source: string; width: number; height: n
   const head = 88 + (bio.length ? bio.length * 18 + 2 : 0)
   out.push(`<rect x="${PAD}" y="${PAD}" width="${W - PAD * 2}" height="${head}" rx="26" fill="url(#glass)" stroke="url(#edge)"/><path d="M${PAD + 26} ${PAD + 1.5}H${W - PAD - 26}" stroke="#fff" stroke-opacity=".28" stroke-linecap="round"/>`)
   out.push(face('eux', s.photo, s.name, PAD + 46, PAD + 44, 30))
-  out.push(`<circle cx="${PAD + 68}" cy="${PAD + 66}" r="7" fill="${s.online ? '#34e29b' : '#8a86a3'}" stroke="#1b1b22" stroke-width="2.5"/>`)
+  out.push(`<circle cx="${PAD + 68}" cy="${PAD + 66}" r="7" fill="${s.online ? '#34e29b' : '#8a86a3'}" stroke="#2a1a5e" stroke-width="2.5"/>`)
   out.push(`<text x="${PAD + 90}" y="${PAD + 40}" font-size="19" font-weight="650">${esc(short(s.name, 20, 250))}</text>`)
   out.push(`<text x="${PAD + 90}" y="${PAD + 61}" font-size="12.5" fill="#fff" fill-opacity=".78">${esc(short(s.busy ? 'Claude travaille sur sa demande' : s.under, 12.5, 255))}</text>`)
   bio.forEach((line, i) => out.push(`<text x="${PAD + 90}" y="${PAD + 84 + i * 18}" font-size="13" fill-opacity=".92">${esc(line)}</text>`))
@@ -234,7 +234,7 @@ export function discussion(s: Scene): { source: string; width: number; height: n
         const same = given.length === 2 && given[0] === given[1]
         const w = given.length === 2 ? 46 : 30
         const x = line.mine ? box.x + 10 : Math.max(box.x + 4, box.x + box.w - 10 - w)
-        out.push(`<rect x="${x}" y="${y + h - 9 + low}" width="${w}" height="23" rx="11.5" fill="#30303a" stroke="#fff" stroke-opacity=".45"/><text x="${x + w / 2}" y="${y + h + 7.5 + low}" font-size="13" text-anchor="middle">${same ? `${esc(given[0]!)} 2` : given.map(esc).join(' ')}</text>`)
+        out.push(`<rect x="${x}" y="${y + h - 9 + low}" width="${w}" height="23" rx="11.5" fill="#3a2a86" stroke="#fff" stroke-opacity=".45"/><text x="${x + w / 2}" y="${y + h + 7.5 + low}" font-size="13" text-anchor="middle">${same ? `${esc(given[0]!)} 2` : given.map(esc).join(' ')}</text>`)
         y += last ? low : 14 + low
       }
       if (line.id && line.id === s.picking) {
@@ -243,7 +243,7 @@ export function discussion(s: Scene): { source: string; width: number; height: n
         const x = line.mine ? W - PAD - w : left
         const top = y + h + (given.length ? 18 : 6)
         picker = { line, signs, x, y: top, w, h: 40 }
-        out.push(`<rect x="${x}" y="${top}" width="${w}" height="40" rx="20" fill="#2b2b34" stroke="url(#edge)"/>`)
+        out.push(`<rect x="${x}" y="${top}" width="${w}" height="40" rx="20" fill="#4a37a8" stroke="url(#edge)"/>`)
         y = top + 40 - h + 4
       }
       y += h + 4
@@ -278,15 +278,15 @@ export function discussion(s: Scene): { source: string; width: number; height: n
   }
   const picture = s.photo ? `<clipPath id="rond"><circle cx="48" cy="48" r="48"/></clipPath><image id="eux" href="data:image/jpeg;base64,${s.photo}" width="96" height="96" clip-path="url(#rond)"/>` : ''
   // Des halos de couleur sous le verre : c'est eux qu'on voit à travers les bulles.
-  const glow: [number, number, number, string][] = [[330, 0.04, 210, '#6f6a8c'], [40, 0.3, 200, '#5b5470'], [380, 0.58, 220, '#4f5a78'], [60, 0.9, 210, '#5f5880']]
-  const halo = glow.map(([cx, at, r, color], i) => `<radialGradient id="h${i}"><stop stop-color="${color}" stop-opacity=".34"/><stop offset="1" stop-color="${color}" stop-opacity="0"/></radialGradient>|<circle cx="${cx}" cy="${Math.round(at * height)}" r="${r}" fill="url(#h${i})"/>`.split('|'))
+  const glow: [number, number, number, string][] = [[330, 0.04, 210, '#8b5cff'], [40, 0.3, 200, '#e04bc8'], [380, 0.58, 220, '#2f7bff'], [60, 0.9, 210, '#7a3cff']]
+  const halo = glow.map(([cx, at, r, color], i) => `<radialGradient id="h${i}"><stop stop-color="${color}" stop-opacity=".5"/><stop offset="1" stop-color="${color}" stop-opacity="0"/></radialGradient>|<circle cx="${cx}" cy="${Math.round(at * height)}" r="${r}" fill="url(#h${i})"/>`.split('|'))
   const source =
     `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${height}" viewBox="0 0 ${W} ${height}"><defs>` +
-    `<linearGradient id="fond" x2=".4" y2="1"><stop stop-color="#17171d"/><stop offset=".55" stop-color="#0c0c11"/><stop offset="1" stop-color="#08080c"/></linearGradient>` +
-    `<linearGradient id="glass" x2=".35" y2="1"><stop stop-color="#fff" stop-opacity=".17"/><stop offset=".5" stop-color="#fff" stop-opacity=".05"/><stop offset="1" stop-color="#fff" stop-opacity=".1"/></linearGradient>` +
-    `<linearGradient id="mine" x2=".6" y2="1"><stop stop-color="#5a5a6a" stop-opacity=".95"/><stop offset=".5" stop-color="#383844" stop-opacity=".95"/><stop offset="1" stop-color="#454553" stop-opacity=".95"/></linearGradient>` +
-    `<linearGradient id="edge" x2=".5" y2="1"><stop stop-color="#fff" stop-opacity=".55"/><stop offset=".5" stop-color="#fff" stop-opacity=".08"/><stop offset="1" stop-color="#fff" stop-opacity=".24"/></linearGradient>` +
+    `<linearGradient id="fond" x2=".4" y2="1"><stop stop-color="#1d1147"/><stop offset=".55" stop-color="#160d33"/><stop offset="1" stop-color="#0d1236"/></linearGradient>` +
+    `<linearGradient id="glass" x2=".35" y2="1"><stop stop-color="#fff" stop-opacity=".26"/><stop offset=".5" stop-color="#fff" stop-opacity=".11"/><stop offset="1" stop-color="#fff" stop-opacity=".17"/></linearGradient>` +
+    `<linearGradient id="mine" x2=".6" y2="1"><stop stop-color="#8a5cf6" stop-opacity=".92"/><stop offset="1" stop-color="#3f5fe8" stop-opacity=".88"/></linearGradient>` +
+    `<linearGradient id="edge" x2=".5" y2="1"><stop stop-color="#fff" stop-opacity=".65"/><stop offset=".5" stop-color="#fff" stop-opacity=".12"/><stop offset="1" stop-color="#fff" stop-opacity=".32"/></linearGradient>` +
     `<clipPath id="cadre"><rect width="${W}" height="${height}" rx="28"/></clipPath>${halo.map(h => h[0]).join('')}${picture}</defs>` +
-    `<g clip-path="url(#cadre)"><rect width="${W}" height="${height}" fill="url(#fond)"${s.clear ? ' fill-opacity=".5"' : ''}/>${halo.map(h => h[1]).join('')}<g fill="#fff" ${FONT}>${out.join('')}</g></g></svg>`
+    `<g clip-path="url(#cadre)"><rect width="${W}" height="${height}" fill="url(#fond)"/>${halo.map(h => h[1]).join('')}<g fill="#fff" ${FONT}>${out.join('')}</g></g></svg>`
   return { source, width: W, height, dock, spots, links, shown: count, picker }
 }

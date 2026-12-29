@@ -24,7 +24,6 @@ declare module 'claude-code' {
     salon: { seen: Seen | null; photos: Photos; told: string; bios: Record<string, string>; profile: string; keys: Record<string, string>; threads: Record<string, Private[]>; back: number; picking: string; asText: boolean; minis: Record<string, string>; erase: boolean; view: View | null; mic: Mic | null; hearing: { id: string; on: boolean } | null; emoji: boolean }
     // Lus seulement : l'état du plugin de partage et les surnoms choisis ici.
     'shared-session': { room: Room | null; people: Person[]; chat: ChatLine[]; working: { by: string } | null; policy: { approvals: string }; trusted: { seat: string }[] }
-    fond: { scene: string | null }
     surnom: { names: Record<string, string> }
   }
 }

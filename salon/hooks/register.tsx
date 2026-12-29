@@ -34,8 +34,6 @@ const trustedA = atom({ plugin: 'shared-session', key: 'trusted' } as const, [] 
 const roomA = atom({ plugin: 'shared-session', key: 'room' } as const, null as Room | null)
 const chatA = atom({ plugin: 'shared-session', key: 'chat' } as const, [] as ChatLine[])
 const peopleA = atom({ plugin: 'shared-session', key: 'people' } as const, [] as Person[])
-// Avec un fond du module `fond`, toujours sombre, le panneau le laisse deviner.
-const backdropA = atom({ plugin: 'fond', key: 'scene' } as const, null as string | null)
 const namesA = atom({ plugin: 'surnom', key: 'names' } as const, {} as Record<string, string>)
 
 const MAX = 2000
@@ -924,7 +922,7 @@ export const register: Register = on => {
     const emoji = !me && reachable && !mic && (await read($, emojiA))
     const back = Math.min(await read($, backA), Math.max(0, thread.length - 1))
     const part = back ? thread.slice(0, -back) : thread
-    const scene = plainText ? null : discussion({ name: shown, under, online: Boolean(person.online), bio: bio || (me ? 'Pas encore de bio : écris la tienne.' : ''), busy, photo: photo?.jpeg ?? '', thread: me ? null : part, newer: back > 0, clear: Boolean(await read($, backdropA)), picking: erasing ? '' : await read($, pickA), minis, cards: !erasing, tall: emoji, note: me ? '' : erasing ? 'Les tiens s’effacent pour vous deux, les siens chez toi' : '\u{1F512} Lisible sur vos deux PC seulement', now: await $.clock.now() })
+    const scene = plainText ? null : discussion({ name: shown, under, online: Boolean(person.online), bio: bio || (me ? 'Pas encore de bio : écris la tienne.' : ''), busy, photo: photo?.jpeg ?? '', thread: me ? null : part, newer: back > 0, picking: erasing ? '' : await read($, pickA), minis, cards: !erasing, tall: emoji, note: me ? '' : erasing ? 'Les tiens s’effacent pour vous deux, les siens chez toi' : '\u{1F512} Lisible sur vos deux PC seulement', now: await $.clock.now() })
     const link = (key: string, label: string, run: () => void) => (
       <Button key={key} label={label} plain onPress={run}>
         <Text color="#ffffff" size="caption">{label}</Text>
@@ -967,7 +965,7 @@ export const register: Register = on => {
         )) : null}
         {mic ? (
           <Box flexDirection="row" gap={1} justifyContent="space-between" alignItems="center">
-            <Text color={mic.phase === 'recording' ? '#ff8d92' : '#c9c8d4'} size="caption">{mic.phase === 'recording' ? '● Le micro enregistre' : mic.phase === 'starting' ? 'Ouverture du micro…' : 'Un instant…'}</Text>
+            <Text color={mic.phase === 'recording' ? '#ff8d92' : '#cfc8f2'} size="caption">{mic.phase === 'recording' ? '● Le micro enregistre' : mic.phase === 'starting' ? 'Ouverture du micro…' : 'Un instant…'}</Text>
             {mic.phase === 'recording' ? link('vocal-envoyer', 'Envoyer', () => $.clock.after(0, () => void stopMic($, true).catch(() => $.ui.toast('Le vocal ne s’arrête pas')))) : null}
             {mic.phase === 'recording' ? link('vocal-annuler', 'Annuler', () => $.clock.after(0, () => void stopMic($, false).catch(() => $.ui.toast('Le vocal ne s’arrête pas')))) : null}
           </Box>
@@ -1071,15 +1069,15 @@ export const register: Register = on => {
       )
     }
     return (
-      <Box flexDirection="column" gap={1} alignItems="center" padding={1} borderStyle="round" borderColor="#4a4a58" backgroundColor="#101015">
+      <Box flexDirection="column" gap={1} alignItems="center" padding={1} borderStyle="round" borderColor="#7a5cf0" backgroundColor="#1d1147">
         <Text bold color="#ffffff">{shown}</Text>
-        <Text color="#c9c8d4">{busy ? 'Claude travaille sur sa demande' : under}</Text>
+        <Text color="#cfc8f2">{busy ? 'Claude travaille sur sa demande' : under}</Text>
         {bio ? <Text color="#ffffff">{bio}</Text> : null}
         <Box flexDirection="column" gap={1} width="86%">
           {part.length > 20 ? link('page-older', '↑ Messages plus anciens', () => void update($, backA, was => was + 20)) : null}
           {part.slice(-20).map(line => (
             <Box key={`mp-${line.ts}`} flexDirection="column">
-              <Text color="#b4b3c4" size="caption">{line.mine ? 'Toi' : shown}</Text>
+              <Text color="#b9a8ff" size="caption">{line.mine ? 'Toi' : shown}</Text>
               {line.photo ? link(`photo-${line.ts}`, '\u{1F4F7} Voir la photo', () => void viewPhoto($, line)) : line.voice ? link(`ecoute-${line.ts}`, `▶ ${line.text}`, () => $.clock.after(0, () => void hear($, line))) : <Text color="#ffffff">{line.text}</Text>}
               {line.reactions ? <Text size="caption">{[line.reactions.theirs, line.reactions.mine].filter(Boolean).join(' ')}</Text> : null}
               {erasing && line.id ? link(`efface-${line.ts}`, '✕ Supprimer', () => $.clock.after(0, () => void erase($, name, line))) : null}
