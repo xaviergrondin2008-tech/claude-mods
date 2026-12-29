@@ -32,7 +32,57 @@ function Get-Keys([string]$peer) {
 # Qui ecrit a qui fait partie de la signature : un message ne peut pas etre renvoye dans l'autre sens.
 function Get-Tag($keys, [string]$from, [string]$to, [byte[]]$body) { , (Get-Mac $keys.mac ([Text.Encoding]::ASCII.GetBytes("v1|$from|$to|") + $body)) }
 
+# Les photos : meme chiffrement, avec une signature a part pour qu'une photo ne passe pas pour un message.
+# Seuls des noms de fichiers sont donnes, toujours dans le dossier du module.
+function Get-Place([string]$name) { if ($name -notmatch '^[a-z0-9-]{1,80}\.(jpg|bin)$') { throw 'nom' }; Join-Path $Dir $name }
+function Get-FileTag($keys, [string]$from, [string]$to, [byte[]]$all, [int]$length) {
+  $h = New-Object System.Security.Cryptography.HMACSHA256 (, $keys.mac)
+  try {
+    $start = [Text.Encoding]::ASCII.GetBytes("v1-photo|$from|$to|")
+    $null = $h.TransformBlock($start, 0, $start.Length, $null, 0)
+    $null = $h.TransformFinalBlock($all, 0, $length)
+    , $h.Hash
+  } finally { $h.Dispose() }
+}
+
 $out = @{ key = $mine }
+if ($ask.sealFiles) {
+  foreach ($f in $ask.sealFiles) {
+    $in = Get-Place $f.in
+    try {
+      $keys = Get-Keys $f.peer
+      $aes = [System.Security.Cryptography.Aes]::Create()
+      $aes.Key = $keys.enc
+      $aes.GenerateIV()
+      $plain = [IO.File]::ReadAllBytes($in)
+      $body = $aes.CreateEncryptor().TransformFinalBlock($plain, 0, $plain.Length)
+      $all = New-Object byte[] (16 + $body.Length + 32)
+      [Buffer]::BlockCopy($aes.IV, 0, $all, 0, 16)
+      [Buffer]::BlockCopy($body, 0, $all, 16, $body.Length)
+      [Buffer]::BlockCopy((Get-FileTag $keys $mine $f.peer $all (16 + $body.Length)), 0, $all, 16 + $body.Length, 32)
+      [IO.File]::WriteAllBytes((Get-Place $f.out), $all)
+    } finally { Remove-Item -LiteralPath $in -Force -ErrorAction SilentlyContinue }
+  }
+}
+if ($ask.openFile) {
+  $f = $ask.openFile
+  $in = Get-Place $f.in
+  try {
+    $keys = Get-Keys $f.peer
+    $all = [IO.File]::ReadAllBytes($in)
+    if ($all.Length -lt 64) { throw 'court' }
+    $length = $all.Length - 32
+    $from, $to = if ($f.mine) { $mine, $f.peer } else { $f.peer, $mine }
+    $tag = Get-FileTag $keys $from $to $all $length
+    $diff = 0
+    for ($i = 0; $i -lt 32; $i++) { $diff = $diff -bor ($tag[$i] -bxor $all[$length + $i]) }
+    if ($diff -ne 0) { throw 'signature' }
+    $aes = [System.Security.Cryptography.Aes]::Create()
+    $aes.Key = $keys.enc
+    $aes.IV = [byte[]]$all[0..15]
+    [IO.File]::WriteAllBytes((Get-Place $f.out), $aes.CreateDecryptor().TransformFinalBlock($all, 16, $length - 16))
+  } finally { Remove-Item -LiteralPath $in -Force -ErrorAction SilentlyContinue }
+}
 if ($ask.seal) {
   $keys = Get-Keys $ask.seal.peer
   $aes = [System.Security.Cryptography.Aes]::Create()

@@ -2,7 +2,7 @@ import type { Private } from '../types'
 
 // La discussion privée, dessinée d'un bloc : fond lumineux, bulles de verre, photos.
 // Tout texte passe par `esc` ; rien ici ne parle à l'extérieur.
-export type Scene = { name: string; under: string; online: boolean; bio: string; busy: boolean; photo: string; thread: Private[] | null; now: number }
+export type Scene = { name: string; under: string; online: boolean; bio: string; busy: boolean; photo: string; thread: Private[] | null; now: number; minis?: Record<string, string>; note?: string }
 
 const W = 400
 const PAD = 16
@@ -11,6 +11,7 @@ const LINE = 20
 const TEXT_MAX = 232
 // Un dessin tient dans 131 072 caractères : les messages en prennent moins de la moitié.
 const BUDGET = 60_000
+const ROOM = 126_000
 const FONT = `font-family="'Segoe UI Variable Text','Segoe UI',system-ui,-apple-system,sans-serif"`
 
 const esc = (text: string) =>
@@ -110,6 +111,7 @@ const DOCK = 148
 
 export function discussion(s: Scene): { source: string; width: number; height: number; dock: number } {
   const out: string[] = []
+  const pictures: { at: number; id: string; x: number; y: number; w: number; h: number }[] = []
   // L'en-tête : une plaque de verre avec la photo, le nom et l'état.
   const bio = s.bio ? wrap(s.bio, 250).slice(0, 4) : []
   const head = 88 + (bio.length ? bio.length * 18 + 2 : 0)
@@ -148,7 +150,15 @@ export function discussion(s: Scene): { source: string; width: number; height: n
       const big = signs.length > 0 && signs.length <= 3 && signs.every(sign => EMOJI.test(sign))
       const left = PAD + 36
       let h: number
-      if (big) {
+      if (line.photo) {
+        const k = Math.min(1, 220 / line.photo.w, 260 / line.photo.h)
+        const w = Math.max(60, Math.round(line.photo.w * k))
+        h = Math.max(60, Math.round(line.photo.h * k))
+        const x = line.mine ? W - PAD - w : left
+        const shape = bubble(x, y, w, h, line.mine, last)
+        pictures.push({ at: out.length, id: line.photo.mini, x, y, w, h })
+        out.push(`<path d="${shape}" fill="url(#glass)"/><text x="${x + w / 2}" y="${y + h / 2 + 8}" font-size="22" text-anchor="middle">📷</text>`, `<path d="${shape}" fill="none" stroke="url(#edge)" stroke-width="1.5"/>`)
+      } else if (big) {
         h = 48
         out.push(`<text x="${line.mine ? W - PAD : left}" y="${y + 38}" font-size="38" text-anchor="${line.mine ? 'end' : 'start'}">${esc(line.text.trim())}</text>`)
       } else {
@@ -167,11 +177,24 @@ export function discussion(s: Scene): { source: string; width: number; height: n
       }
     })
   }
+  if (s.note) {
+    out.push(`<text x="${W / 2}" y="${Math.ceil(y) + 8}" font-size="11" text-anchor="middle" fill-opacity=".7">${esc(s.note)}</text>`)
+    y += 10
+  }
   // Le panneau place le bas en pourcentage entier de la hauteur : la hauteur s'y ajuste.
   const dock = Math.ceil((100 * DOCK) / (y + DOCK))
   const height = Math.ceil((y * 100) / (100 - dock))
   const top = Math.round(height - (height * dock) / 200 - DOCK / 2)
   out.push(`<rect x="${PAD}" y="${top + PAD}" width="${W - PAD * 2}" height="${DOCK - PAD * 2}" rx="26" fill="url(#glass)" stroke="url(#edge)"/><path d="M${PAD + 26} ${top + PAD + 1.5}H${W - PAD - 26}" stroke="#fff" stroke-opacity=".28" stroke-linecap="round"/>`)
+  // Les photos les plus récentes d'abord, tant que le dessin reste assez léger ; les autres gardent leur 📷.
+  let free = ROOM - 4_000 - s.photo.length - out.reduce((sum, part) => sum + part.length, 0)
+  for (const p of [...pictures].reverse()) {
+    const jpeg = s.minis?.[p.id]
+    if (!jpeg || jpeg.length + 500 > free) continue
+    free -= jpeg.length + 500
+    const path = /d="([^"]+)"/.exec(out[p.at]!)![1]
+    out[p.at] = `<clipPath id="p${p.at}"><path d="${path}"/></clipPath><image href="data:image/jpeg;base64,${jpeg}" x="${p.x}" y="${p.y}" width="${p.w}" height="${p.h}" preserveAspectRatio="xMidYMid slice" clip-path="url(#p${p.at})"/>`
+  }
   const picture = s.photo ? `<clipPath id="rond"><circle cx="48" cy="48" r="48"/></clipPath><image id="eux" href="data:image/jpeg;base64,${s.photo}" width="96" height="96" clip-path="url(#rond)"/>` : ''
   // Des halos de couleur sous le verre : c'est eux qu'on voit à travers les bulles.
   const glow: [number, number, number, string][] = [[330, 0.04, 210, '#8b5cff'], [40, 0.3, 200, '#e04bc8'], [380, 0.58, 220, '#2f7bff'], [60, 0.9, 210, '#7a3cff']]

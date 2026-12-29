@@ -2,7 +2,7 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
 import { discussion } from './discussion'
-import type { ChatLine, Person, Photos, Private, Room, Seen } from '../types'
+import type { ChatLine, Person, Photos, Private, PrivatePhoto, Room, Seen } from '../types'
 
 const seenA = atom({ plugin: 'salon', key: 'seen' } as const, null as Seen | null)
 const photosA = atom({ plugin: 'salon', key: 'photos' } as const, {} as Photos)
@@ -14,6 +14,8 @@ const profileA = atom({ plugin: 'salon', key: 'profile' } as const, '')
 const keysA = atom({ plugin: 'salon', key: 'keys' } as const, {} as Record<string, string>)
 const threadsA = atom({ plugin: 'salon', key: 'threads' } as const, {} as Record<string, Private[]>)
 const seenPrivateA = atom({ plugin: 'salon', key: 'seenPrivate' } as const, null as Seen | null)
+// Fichier de la miniature au salon → l'image, déchiffrée (JPEG, base64).
+const minisA = atom({ plugin: 'salon', key: 'minis' } as const, {} as Record<string, string>)
 // La discussion en texte simple, pour copier un message ou un lien.
 const asTextA = atom({ plugin: 'salon', key: 'asText' } as const, false)
 const workingA = atom({ plugin: 'shared-session', key: 'working' } as const, null as { by: string } | null)
@@ -104,10 +106,10 @@ const folder = async ($: EngineInterface) => ((await $.process.hookEnv()).CLAUDE
 const mineAt = async ($: EngineInterface) => `${await folder($)}/moi.jpg`
 
 // Les fichiers du salon. Le jeton passe par l'entrée standard, jamais par les arguments.
-async function files($: EngineInterface, room: Room, path: string, lines: string[]) {
+async function files($: EngineInterface, room: Room, path: string, lines: string[], seconds = 30) {
   if (!/^https:\/\//.test(room.server)) throw new Error('serveur de partage non sécurisé')
-  const config = [`url = ${quoted(`${room.server}/api/rooms/${room.id}/${path}`)}`, `header = ${quoted(`Authorization: Bearer ${room.token}`)}`, 'silent', 'fail', 'globoff', 'max-time = 30', ...lines]
-  const ran = await $.process.run(['curl', '-K', '-'], { stdin: `${config.join('\n')}\n`, timeoutMs: 40_000 })
+  const config = [`url = ${quoted(`${room.server}/api/rooms/${room.id}/${path}`)}`, `header = ${quoted(`Authorization: Bearer ${room.token}`)}`, 'silent', 'fail', 'globoff', `max-time = ${seconds}`, ...lines]
+  const ran = await $.process.run(['curl', '-K', '-'], { stdin: `${config.join('\n')}\n`, timeoutMs: (seconds + 10) * 1000 })
   if (ran.exitCode !== 0) throw new Error(`échange avec le serveur impossible (curl ${ran.exitCode})`)
   return ran.stdout
 }
@@ -282,7 +284,7 @@ function beside(tree: any, name: string, f: Faces, el: any): any {
 type Sealed = { peer: string; sealed: string; mine: boolean }
 const to64 = (text: string) => btoa(String.fromCharCode(...new TextEncoder().encode(text)))
 const from64 = (text: string) => new TextDecoder().decode(Uint8Array.from(atob(text), c => c.charCodeAt(0)))
-async function secret($: EngineInterface, ask: { seal?: { peer: string; text: string }; open?: Sealed[] }) {
+async function secret($: EngineInterface, ask: { seal?: { peer: string; text: string }; open?: Sealed[]; sealFiles?: { peer: string; in: string; out: string }[]; openFile?: { peer: string; mine: boolean; in: string; out: string } }) {
   const ran = await $.process.run([...PS, `${$.plugin.root}/scripts/prive.ps1`, '-Dir', await folder($)], { stdin: JSON.stringify(ask), timeoutMs: 30_000 })
   if (ran.exitCode !== 0) throw new Error('chiffrement impossible')
   return JSON.parse(ran.stdout) as { key: string; sealed?: string; opened?: string[] }
@@ -291,6 +293,51 @@ async function secret($: EngineInterface, ask: { seal?: { peer: string; text: st
 const seatsOf = (p: Person) => [p.id, ...(p.seats ?? [])]
 // La clé de quelqu'un, par ses places au salon : le nom seul ne prouve rien.
 const keyOf = (p: Person, keys: Record<string, string>) => seatsOf(p).map(seat => keys[seat]).filter(Boolean).at(-1)
+
+const PICTURE = /^\u{1F4F7} Photo · (\d{1,3})x(\d{1,3}) · mini:([0-9a-f]{64}) · photo:([0-9a-f]{64})$/u
+const MINI_MAX = 16_000
+const FULL_MAX = 4_000_000
+const MINIS = 12
+// Un message privé lu : du texte, ou une photo rangée au salon.
+function readLine(text: string, peer: string): { text: string; photo?: PrivatePhoto } {
+  const [, w, h, mini, full] = PICTURE.exec(text) ?? []
+  if (!mini || !full || !Number(w) || !Number(h)) return { text }
+  return { text: '\u{1F4F7} Photo', photo: { peer, mini, full, w: Number(w), h: Number(h) } }
+}
+
+// Prend un fichier chiffré du salon et le déchiffre dans le dossier du module.
+async function fetchPhoto($: EngineInterface, id: string, photo: PrivatePhoto, mine: boolean, max: number): Promise<string> {
+  const room = await read($, roomA)
+  if (!room) throw new Error('la conversation n’est plus partagée')
+  const name = `recu-${id.slice(0, 32)}`
+  await files($, room, `files/${id}`, [`output = ${quoted(`${await folder($)}/${name}.bin`)}`, `max-filesize = ${max}`], 120)
+  await secret($, { openFile: { peer: photo.peer, mine, in: `${name}.bin`, out: `${name}.jpg` } })
+  return `${name}.jpg`
+}
+
+// Les miniatures des dernières photos ; une qui échoue est retentée deux fois, pas plus.
+const tries = new Map<string, number>()
+let loading: Promise<void> = Promise.resolve()
+// À part de la lecture : une photo lente ne retarde pas les messages.
+function showMinis($: EngineInterface) {
+  loading = loading.then(() => loadMinis($)).catch(error => $.ui.log(`salon, miniatures : ${String((error as Error)?.message ?? error)}`, { to: 'debug' }))
+}
+async function loadMinis($: EngineInterface) {
+  const photos = Object.values(await read($, threadsA)).flat().filter(line => line.photo).sort((a, b) => a.ts - b.ts).slice(-MINIS)
+  for (const line of photos) {
+    const photo = line.photo!
+    const tried = tries.get(photo.mini) ?? 0
+    if (tried > 2 || (await read($, minisA))[photo.mini]) continue
+    tries.set(photo.mini, tried + 1)
+    try {
+      const jpeg = await jpegOf($, `${await folder($)}/${await fetchPhoto($, photo.mini, photo, line.mine, MINI_MAX)}`)
+      const keep = new Set(photos.map(p => p.photo!.mini))
+      await update($, minisA, all => ({ ...Object.fromEntries(Object.entries(all).filter(([id]) => keep.has(id))), [photo.mini]: jpeg }))
+    } catch (error) {
+      $.ui.log(`salon, miniature : ${String((error as Error)?.message ?? error)}`, { to: 'debug' })
+    }
+  }
+}
 
 let keyTold = { room: '', at: 0 }
 let reading: Promise<void> = Promise.resolve()
@@ -330,10 +377,10 @@ function readPrivate($: EngineInterface) {
         if (name && keys[seat]) found.push({ name, ts: line.ts, ask: { peer: keys[seat]!, sealed: parts[2]!, mine } })
       }
       if (last > from) await update($, seenPrivateA, () => ({ room: room.id, ts: last }))
-      if (!found.length) return
+      if (!found.length) return showMinis($)
       const opened = (await secret($, { open: found.map(f => f.ask) })).opened ?? []
       const writers = new Set<string>()
-      const read_ = found.flatMap((f, i) => (opened[i] ? [{ name: f.name, line: { mine: f.ask.mine, text: tidy(from64(opened[i]!)), ts: f.ts } }] : []))
+      const read_ = found.flatMap((f, i) => (opened[i] ? [{ name: f.name, line: { mine: f.ask.mine, ...readLine(tidy(from64(opened[i]!)), f.ask.peer), ts: f.ts } }] : []))
       await update($, threadsA, all => {
         const next = { ...all }
         for (const { name, line } of read_) next[name] = [...(next[name] ?? []), line].slice(-THREAD_MAX)
@@ -345,8 +392,74 @@ function readPrivate($: EngineInterface) {
         const who = Object.hasOwn(nicks, name) ? nicks[name] : name
         await $.session.append({ message: { type: 'system', content: [{ type: 'text', text: `\u{1F512} ${who} t’a écrit en privé : clique sur sa photo pour lire et répondre.` }] } })
       }
+      showMinis($)
     })
     .catch(error => $.ui.log(`salon, privé : ${String((error as Error)?.message ?? error)}`, { to: 'debug' }))
+}
+
+// La place et la clé d'une personne, si on peut lui écrire en privé.
+async function recipient($: EngineInterface, name: string) {
+  const people = (await read($, peopleA)).filter(p => p.name === name)
+  if (people.length !== 1) throw new Error(people.length ? 'deux personnes ont ce nom' : 'cette personne n’est plus là')
+  const keys = await read($, keysA)
+  const seat = seatsOf(people[0]!).filter(s => keys[s]).at(-1)
+  if (!seat) throw new Error('cette personne n’a pas encore les messages privés')
+  return { seat, peer: keys[seat]! }
+}
+
+async function deliver($: EngineInterface, to: { seat: string; peer: string }, text: string) {
+  const { sealed } = await secret($, { seal: { peer: to.peer, text: to64(text) } })
+  if (!sealed) throw new Error('chiffrement impossible')
+  const failed = await post($, `\u{1F512} Privé · ${to.seat} · ${sealed}`)
+  if (failed) throw new Error(failed)
+}
+
+async function runImage($: EngineInterface, args: string[]): Promise<string> {
+  let out = ''
+  for await (const { stream, text } of $.process.spawn({ argv: [...PS, `${$.plugin.root}/scripts/image.ps1`, '-Dir', await folder($), ...args] })) if (stream !== 'stderr') out += text
+  return out
+}
+
+// Choisir une image, la chiffrer pour une seule personne, l'envoyer. Une à la fois.
+let sending = false
+async function sendPhoto($: EngineInterface, name: string) {
+  if (sending) return $.ui.toast('Une photo est déjà en cours d’envoi')
+  sending = true
+  try {
+    const to = await recipient($, name)
+    const picked = await runImage($, [])
+    if (/^CANCEL/m.test(picked)) return
+    const size = /^OK (\d{1,3}x\d{1,3})/m.exec(picked)?.[1]
+    if (!size) throw new Error('cette image ne s’ouvre pas')
+    const room = await read($, roomA)
+    if (!room) throw new Error('la conversation n’est pas partagée')
+    $.ui.toast('Envoi de la photo…')
+    await secret($, { sealFiles: ['photo', 'mini'].map(part => ({ peer: to.peer, in: `envoi-${part}.jpg`, out: `envoi-${part}.bin` })) })
+    const ids: string[] = []
+    for (const part of ['mini', 'photo']) {
+      const answer = await files($, room, 'files', ['request = "POST"', `header = ${quoted('x-file-name: prive.bin')}`, `header = ${quoted('content-type: application/octet-stream')}`, `data-binary = ${quoted(`@${await folder($)}/envoi-${part}.bin`)}`], 120)
+      const id = String((JSON.parse(answer) as { id?: unknown }).id ?? '')
+      if (!/^[0-9a-f]{64}$/.test(id)) throw new Error('réponse inattendue du serveur')
+      ids.push(id)
+    }
+    await deliver($, to, `\u{1F4F7} Photo · ${size} · mini:${ids[0]} · photo:${ids[1]}`)
+    $.ui.toast('Photo envoyée')
+  } catch (error) {
+    $.ui.toast(`Photo non envoyée : ${String((error as Error)?.message ?? error)}`)
+  } finally {
+    sending = false
+  }
+}
+
+// Sur un clic seulement : la photo entière va dans Téléchargements, puis s'ouvre.
+async function openPhoto($: EngineInterface, line: Private) {
+  try {
+    $.ui.toast('Ouverture de la photo…')
+    const file = await fetchPhoto($, line.photo!.full, line.photo!, line.mine, FULL_MAX)
+    if (!/^OK/m.test(await runImage($, ['-Open', file]))) throw new Error('fichier illisible')
+  } catch (error) {
+    $.ui.toast(`Photo non ouverte : ${String((error as Error)?.message ?? error)}`)
+  }
 }
 
 // Chiffre pour une seule personne, puis pose le message illisible dans le chat du salon.
@@ -355,15 +468,7 @@ async function sendPrivate($: EngineInterface, name: string, typed: string) {
     const text = tidy(typed)
     if (!text) return
     if (new TextEncoder().encode(text).length > PRIVATE_MAX) throw new Error('message trop long')
-    const people = (await read($, peopleA)).filter(p => p.name === name)
-    if (people.length !== 1) throw new Error(people.length ? 'deux personnes ont ce nom' : 'cette personne n’est plus là')
-    const keys = await read($, keysA)
-    const seat = seatsOf(people[0]!).filter(s => keys[s]).at(-1)
-    if (!seat) throw new Error('cette personne n’a pas encore les messages privés')
-    const { sealed } = await secret($, { seal: { peer: keys[seat]!, text: to64(text) } })
-    if (!sealed) throw new Error('chiffrement impossible')
-    const failed = await post($, `\u{1F512} Privé · ${seat} · ${sealed}`)
-    if (failed) throw new Error(failed)
+    await deliver($, await recipient($, name), text)
     $.ui.toast('Message privé envoyé')
   } catch (error) {
     $.ui.toast(`Message privé non envoyé : ${String((error as Error)?.message ?? error)}`)
@@ -442,7 +547,13 @@ export const register: Register = on => {
     // Le dernier message envoyé vide le champ ; un message reçu n'efface pas ce qui est en train d'être écrit.
     const sent = thread.filter(line => line.mine).at(-1)?.ts ?? 0
     const under = `${person.online ? 'Connecté' : 'Pas connecté'} · ${title}${nick ? ` · ${name}` : ''}`
-    const scene = plainText ? null : discussion({ name: shown, under, online: Boolean(person.online), bio: bio || (me ? 'Pas encore de bio : écris la tienne.' : ''), busy, photo: photo?.jpeg ?? '', thread: me ? null : thread, now: await $.clock.now() })
+    const scene = plainText ? null : discussion({ name: shown, under, online: Boolean(person.online), bio: bio || (me ? 'Pas encore de bio : écris la tienne.' : ''), busy, photo: photo?.jpeg ?? '', thread: me ? null : thread, minis: await read($, minisA), note: me ? '' : '\u{1F512} Lisible sur vos deux PC seulement', now: await $.clock.now() })
+    const latest = thread.slice(-20).filter(line => line.photo).at(-1)
+    const link = (key: string, label: string, run: () => void) => (
+      <Button key={key} label={label} plain onPress={run}>
+        <Text color="#ffffff" size="caption">{label}</Text>
+      </Button>
+    )
     // Ce qui se touche, posé sur la plaque de verre du bas. Les couleurs sont fixes : le fond est toujours sombre.
     const controls = me ? (
       <Box flexDirection="column" gap={1} width="86%">
@@ -470,12 +581,9 @@ export const register: Register = on => {
           <Text color="#ffffff">Cette personne doit mettre à jour le module salon pour recevoir tes messages privés.</Text>
         )}
         <Box flexDirection="row" gap={1} justifyContent="space-between" alignItems="center">
-          <Text color="#cfc8f2" size="caption">{'\u{1F512} Lisible sur vos deux PC seulement'}</Text>
-          {thread.length && 'Svg' in el ? (
-            <Button key="texte" label={plainText ? 'Voir les bulles' : 'Copier du texte'} plain onPress={() => void update($, asTextA, was => !was)}>
-              <Text color="#ffffff" size="caption">{plainText ? 'Voir les bulles' : 'Copier du texte'}</Text>
-            </Button>
-          ) : null}
+          {reachable ? link('envoi-photo', '\u{1F4F7} Photo', () => $.clock.after(0, () => void sendPhoto($, name))) : null}
+          {latest && !plainText ? link('voir-photo', 'Ouvrir la photo', () => $.clock.after(0, () => void openPhoto($, latest))) : null}
+          {thread.length && 'Svg' in el ? link('texte', plainText ? 'Voir les bulles' : 'Copier du texte', () => void update($, asTextA, was => !was)) : null}
         </Box>
       </Box>
     )
@@ -501,7 +609,7 @@ export const register: Register = on => {
           {thread.slice(-20).map(line => (
             <Box key={`mp-${line.ts}`} flexDirection="column">
               <Text color="#b9a8ff" size="caption">{line.mine ? 'Toi' : shown}</Text>
-              <Text color="#ffffff">{line.text}</Text>
+              {line.photo ? link(`photo-${line.ts}`, '\u{1F4F7} Ouvrir la photo', () => $.clock.after(0, () => void openPhoto($, line))) : <Text color="#ffffff">{line.text}</Text>}
             </Box>
           ))}
         </Box>
