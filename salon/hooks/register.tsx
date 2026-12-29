@@ -1,11 +1,12 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { ChatLine, Room, Seen } from '../types'
+import type { ChatLine, Person, Room, Seen } from '../types'
 
 const seenA = atom({ plugin: 'salon', key: 'seen' } as const, null as Seen | null)
 const roomA = atom({ plugin: 'shared-session', key: 'room' } as const, null as Room | null)
 const chatA = atom({ plugin: 'shared-session', key: 'chat' } as const, [] as ChatLine[])
+const peopleA = atom({ plugin: 'shared-session', key: 'people' } as const, [] as Person[])
 const namesA = atom({ plugin: 'surnom', key: 'names' } as const, {} as Record<string, string>)
 
 const MAX = 2000
@@ -14,6 +15,40 @@ const CATCH_UP = 10
 // Les lignes que d'autres modules posent dans le chat ne sont pas des messages.
 const SIGNAL = /^(?:\u{1F3A4} Vocal \d|\u{1F3A8} Fond : )/u
 const tidy = (text: string) => text.replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, '').trim()
+
+const PERSON = new Set(['composer', 'sdk', 'bridge', 'unclassified'])
+const EVERYONE = ['tous', 'all']
+const plain = (text: string) => text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()
+
+// « @nom message » : à qui, et le message. Rien si le nom n'est pas dans le salon (un fichier, par exemple).
+function addressed(text: string, names: string[]): { to: string; said: string } | null {
+  if (!text.startsWith('@')) return null
+  for (const name of [...names].sort((a, b) => b.length - a.length)) {
+    const rest = text.slice(1 + name.length)
+    if (name && plain(text.slice(1, 1 + name.length)) === plain(name) && /^(?:[\s:,]|$)/.test(rest)) return { to: name, said: rest.replace(/^[\s:,]+/, '') }
+  }
+  return null
+}
+
+// Envoie au salon ; dit pourquoi quand rien n'est parti.
+async function post($: EngineInterface, text: string): Promise<string | null> {
+  if (text.length > MAX) return `Message trop long : ${text.length} caractères, ${MAX} au maximum. Rien n’est parti.`
+  const room = await read($, roomA)
+  if (!room || !/^https:\/\//.test(room.server)) return 'Cette session n’est pas partagée : ton message n’est pas parti.'
+  try {
+    const res = await $.http.fetch(`${room.server}/api/rooms/${room.id}/events`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${room.token}` },
+      body: JSON.stringify({ events: [{ type: 'chat', body: { text } }] }),
+    })
+    if (res.ok) return null
+  } catch {}
+  return 'Ton message n’est pas parti. Réessaie.'
+}
+
+async function notice($: EngineInterface, text: string) {
+  await $.session.append({ message: { type: 'system', content: [{ type: 'text', text: `\u{1F4AC} ${text}` }] } })
+}
 
 // L'un après l'autre, pour que deux arrivées proches ne s'affichent pas deux fois.
 let showing: Promise<void> = Promise.resolve()
@@ -33,7 +68,7 @@ function show($: EngineInterface) {
       for (const line of fresh.filter(l => l.seat !== room.seat && !SIGNAL.test(l.text)).slice(-CATCH_UP)) {
         const who = Object.hasOwn(names, line.who) ? names[line.who] : line.who
         const text = tidy(line.text)
-        if (text) await $.session.append({ message: { type: 'system', content: [{ type: 'text', text: `\u{1F4AC} ${tidy(who ?? '').slice(0, 40)} : ${text}` }] } })
+        if (text) await notice($, `${tidy(who ?? '').slice(0, 40)} : ${text}`)
       }
     })
     .catch(error => $.ui.log(`salon: ${String((error as Error)?.message ?? error)}`, { to: 'debug' }))
@@ -56,19 +91,25 @@ export const register: Register = on => {
   on('command.run', { command: 'dm' }, async ($, e) => {
     const text = tidy(e.args)
     if (!text) return { text: 'Écris ton message après la commande. Exemple : /dm t’es là ?', isTextDisplayOnly: true }
-    if (text.length > MAX) return { text: `Message trop long : ${text.length} caractères, ${MAX} au maximum. Rien n’est parti.`, isTextDisplayOnly: true }
+    return { text: (await post($, text)) ?? `\u{1F4AC} Toi : ${text}`, isTextDisplayOnly: true }
+  })
+
+  // « @nom … » va à la personne et n'entre pas dans la conversation avec Claude.
+  on('prompt.submit', async ($, e, next) => {
+    const text = tidy(e.text)
+    if (!text.startsWith('@') || e.isMeta || !PERSON.has(e.origin.kind)) return next(e)
     const room = await read($, roomA)
-    if (!room || !/^https:\/\//.test(room.server)) return { text: 'Cette session n’est pas partagée : ton message n’est pas parti.', isTextDisplayOnly: true }
-    try {
-      const res = await $.http.fetch(`${room.server}/api/rooms/${room.id}/events`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', authorization: `Bearer ${room.token}` },
-        body: JSON.stringify({ events: [{ type: 'chat', body: { text } }] }),
-      })
-      if (!res.ok) throw new Error(`HTTP ${res.status}`)
-      return { text: `\u{1F4AC} Toi : ${text}`, isTextDisplayOnly: true }
-    } catch {
-      return { text: 'Ton message n’est pas parti. Réessaie.', isTextDisplayOnly: true }
-    }
+    if (!room) return next(e)
+    const nicks = await read($, namesA)
+    const others = (await read($, peopleA)).filter(p => p.id !== room.seat && !p.seats?.includes(room.seat)).map(p => p.name)
+    const known = others.flatMap(name => (Object.hasOwn(nicks, name) ? [name, nicks[name] ?? ''] : [name]))
+    const found = addressed(text, [...known, ...EVERYONE])
+    if (!found) return next(e)
+    if (!found.said) return { drop: `Écris ton message après @${found.to}.` }
+    if (e.attachments?.length) return { drop: `Les fichiers ne partent pas avec un @. Rien n’est parti : ${text}` }
+    const failed = await post($, text)
+    if (failed) return { drop: `${failed} (${text})` }
+    await notice($, `Toi : ${text}`)
+    return { drop: `Envoyé à ${found.to}, sans passer par Claude.` }
   })
 }

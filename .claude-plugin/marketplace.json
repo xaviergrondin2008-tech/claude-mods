@@ -23,7 +23,7 @@
     {
       "name": "salon",
       "source": "./salon",
-      "description": "Se parler dans une session partagée sans faire répondre Claude : /dm"
+      "description": "Se parler dans une session partagée sans faire répondre Claude : @nom ou /dm"
     }
   ]
 }
