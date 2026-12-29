@@ -42,3 +42,4 @@ Ouvre le profil de quelqu'un : en bas, un champ permet de lui écrire en privé.
 - « Supprimer » montre une croix à côté de chaque message. Tes messages s’effacent des deux côtés, ceux de l’autre chez toi seulement. Le serveur garde la version chiffrée, et une photo déjà téléchargée reste sur le PC.
 - « 🎤 Vocal » enregistre jusqu’à 2 minutes : « Envoyer » le chiffre et l’envoie, « Annuler » ou fermer le profil coupe le micro sans rien envoyer. Un clic sur la bulle écoute, un autre arrête.
 - « 😀 Emoji » ouvre une rangée d’emojis : un clic en envoie un.
+- « ☺ » à côté d’un message permet d’y réagir : une réaction par personne, qu’on peut changer ou retirer.

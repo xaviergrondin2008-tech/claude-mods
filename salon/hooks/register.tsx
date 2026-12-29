@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import { CROSS, discussion, large, linkCard, shot, voiceCard } from './discussion'
+import { CROSS, discussion, isEmoji, large, linkCard, shot, signCard, SMILE, voiceCard } from './discussion'
 import type { ChatLine, Mic, Person, Photos, Private, PrivatePhoto, PrivateVoice, Room, Seen, View } from '../types'
 
 const seenA = atom({ plugin: 'salon', key: 'seen' } as const, null as Seen | null)
@@ -19,6 +19,8 @@ const minisA = atom({ plugin: 'salon', key: 'minis' } as const, {} as Record<str
 // Le micro, le vocal en écoute, et la rangée d'emojis.
 const micA = atom({ plugin: 'salon', key: 'mic' } as const, null as Mic | null)
 const hearingA = atom({ plugin: 'salon', key: 'hearing' } as const, null as { id: string; on: boolean } | null)
+// Le message à qui on choisit une réaction.
+const pickA = atom({ plugin: 'salon', key: 'picking' } as const, '')
 const emojiA = atom({ plugin: 'salon', key: 'emoji' } as const, false)
 const EMOJIS = [['😂', '❤️', '🔥', '👍', '😭', '😍', '💀', '🥶'], ['😎', '😡', '🙏', '👀', '🎉', '💯', '👋', '🤝']]
 // Le mode « supprimer », et la photo ouverte en grand.
@@ -205,6 +207,7 @@ async function openProfile($: EngineInterface, name: string) {
   await update($, eraseA, () => false)
   await update($, emojiA, () => false)
   await update($, backA, () => 0)
+  await update($, pickA, () => '')
   if (before !== name) await stopMic($, false)
   await opened
 }
@@ -320,6 +323,7 @@ const VIEW_MAX = 92_000
 const ID = 22
 const ERASED = /^\u{1F5D1}\u{FE0F} Supprimé · ([A-Za-z0-9+/]{22})$/u
 const HIDDEN_MAX = 300
+const REACTED = /^\u{1F49F} Réaction · ([A-Za-z0-9+/]{22}) · (\S{1,16})$/u
 const PICTURE = /^\u{1F4F7} Photo · (\d{1,3})x(\d{1,3}) · mini:([0-9a-f]{64}) · photo:([0-9a-f]{64})$/u
 const VOICE = /^\u{1F3A4} Vocal · (\d{1,3}) s · onde:(\d{28}) · voix:([0-9a-f]{64})$/u
 const VOICE_SECONDS = 120
@@ -440,7 +444,8 @@ function asLine(value: any, peer: string): Private[] {
   const { photo: p, voice: v } = value
   const photo = p && isText(p.mini, HEX) && isText(p.full, HEX) && Number.isInteger(p.w) && Number.isInteger(p.h) && p.w > 0 && p.h > 0 && p.w < 1000 && p.h < 1000 ? { peer, mini: p.mini, full: p.full, w: p.w, h: p.h } : undefined
   const voice = v && isText(v.file, HEX) && isText(v.wave, /^\d{28}$/) && Number.isInteger(v.seconds) && v.seconds > 0 && v.seconds < 1000 ? { peer, file: v.file, seconds: v.seconds, wave: v.wave } : undefined
-  return [{ mine: value.mine, text: tidy(value.text), ts: value.ts, id: value.id, ...(photo ? { photo } : {}), ...(voice ? { voice } : {}) }]
+  const signs = (['mine', 'theirs'] as const).flatMap(who => (typeof value.reactions?.[who] === 'string' && isEmoji(value.reactions[who]) ? [[who, value.reactions[who]] as const] : []))
+  return [{ mine: value.mine, text: tidy(value.text), ts: value.ts, id: value.id, ...(signs.length ? { reactions: Object.fromEntries(signs) } : {}), ...(photo ? { photo } : {}), ...(voice ? { voice } : {}) }]
 }
 const linesOf = (value: unknown, peer: string) => (Array.isArray(value) ? value.slice(-THREAD_MAX).flatMap(line => asLine(line, peer)) : [])
 
@@ -503,12 +508,31 @@ async function takePast($: EngineInterface, name: string, peer: string, id: stri
   const path = `${await folder($)}/${await fetchPhoto($, id, { peer }, false, FULL_MAX, 'txt')}`
   try {
     // Ce qui est à moi pour l'autre est à lui pour moi.
-    const lines = linesOf(JSON.parse(await $.fs.read(path)), peer).map(l => ({ ...l, mine: !l.mine }))
+    const lines = linesOf(JSON.parse(await $.fs.read(path)), peer).map(l => ({ ...l, mine: !l.mine, ...(l.reactions ? { reactions: { ...(l.reactions.theirs ? { mine: l.reactions.theirs } : {}), ...(l.reactions.mine ? { theirs: l.reactions.mine } : {}) } } : {}) }))
     const hidden = new Set(await hiddenHere($))
     await update($, threadsA, all => ({ ...all, [name]: union(all[name] ?? [], lines, hidden) }))
   } finally {
     await $.fs.remove(path).catch(() => {})
     await $.fs.remove(`${await folder($)}/${kept(id)}`).catch(() => {})
+  }
+}
+
+// Une réaction par personne et par message : la nouvelle remplace l'ancienne, « aucune » la retire.
+const withReaction = (line: Private, mine: boolean, sign: string): Private => {
+  const { [mine ? 'mine' : 'theirs']: _old, ...rest } = line.reactions ?? {}
+  const reactions = isEmoji(sign) ? { ...rest, [mine ? 'mine' : 'theirs']: sign } : rest
+  const { reactions: _all, ...bare } = line
+  return Object.keys(reactions).length ? { ...bare, reactions } : bare
+}
+
+async function react($: EngineInterface, name: string, line: Private, sign: string) {
+  try {
+    await update($, pickA, () => '')
+    const next = isEmoji(sign) && sign !== line.reactions?.mine ? sign : 'aucune'
+    await deliver($, await recipient($, name), `\u{1F49F} Réaction · ${line.id} · ${next}`)
+    await update($, threadsA, all => ({ ...all, [name]: (all[name] ?? []).map(l => (l.id === line.id ? withReaction(l, true, next) : l)) }))
+  } catch (error) {
+    $.ui.toast(`Réaction non envoyée : ${String((error as Error)?.message ?? error)}`)
   }
 }
 
@@ -567,8 +591,10 @@ function readPrivate($: EngineInterface) {
       const read_ = found.flatMap((f, i) => (opened[i] ? [{ name: f.name, peer: f.ask.peer, line: { mine: f.ask.mine, ...readLine(tidy(from64(opened[i]!)), f.ask.peer), ts: f.ts, id: f.id } }] : []))
       for (const f of found) done.add(f.id)
       const erased: Private[] = []
+      const reacted = new Map<string, string>()
       await update($, threadsA, all => {
         erased.length = 0
+        reacted.clear()
         const next = { ...all }
         for (const { name, line } of read_) {
           const gone = ERASED.exec(line.text)?.[1]
@@ -576,6 +602,16 @@ function readPrivate($: EngineInterface) {
           if (gone) {
             erased.push(...(next[name] ?? []).filter(l => l.id === gone && l.mine === line.mine))
             next[name] = (next[name] ?? []).filter(l => l.id !== gone || l.mine !== line.mine)
+            continue
+          }
+          const [, target, sign = ''] = REACTED.exec(line.text) ?? []
+          if (target) {
+            next[name] = (next[name] ?? []).map(l => {
+              if (l.id !== target) return l
+              const changed = withReaction(l, line.mine, sign)
+              if (!line.mine && l.mine && changed.reactions?.theirs && changed.reactions.theirs !== l.reactions?.theirs) reacted.set(name, changed.reactions.theirs)
+              return changed
+            })
           } else if (line.text !== ASK_PAST && !PAST.test(line.text)) next[name] = union(next[name] ?? [], [line], hidden)
         }
         return read_.length ? next : all
@@ -593,6 +629,10 @@ function readPrivate($: EngineInterface) {
       for (const name of writers) {
         const who = Object.hasOwn(nicks, name) ? nicks[name] : name
         await $.session.append({ message: { type: 'system', content: [{ type: 'text', text: `\u{1F512} ${who} t’a écrit en privé : clique sur sa photo pour lire et répondre.` }] } })
+      }
+      for (const [name, sign] of reacted) {
+        const who = Object.hasOwn(nicks, name) ? nicks[name] : name
+        await $.session.append({ message: { type: 'system', content: [{ type: 'text', text: `\u{1F512} ${who} a réagi ${sign} à ton message privé.` }] } })
       }
       // L'historique perdu d'un des deux PC revient de l'autre.
       for (const { name, peer, line } of read_) {
@@ -869,7 +909,7 @@ export const register: Register = on => {
     const emoji = !me && reachable && !mic && (await read($, emojiA))
     const back = Math.min(await read($, backA), Math.max(0, thread.length - 1))
     const part = back ? thread.slice(0, -back) : thread
-    const scene = plainText ? null : discussion({ name: shown, under, online: Boolean(person.online), bio: bio || (me ? 'Pas encore de bio : écris la tienne.' : ''), busy, photo: photo?.jpeg ?? '', thread: me ? null : part, newer: back > 0, minis, cards: !erasing, tall: emoji, note: me ? '' : erasing ? 'Les tiens s’effacent pour vous deux, les siens chez toi' : '\u{1F512} Lisible sur vos deux PC seulement', now: await $.clock.now() })
+    const scene = plainText ? null : discussion({ name: shown, under, online: Boolean(person.online), bio: bio || (me ? 'Pas encore de bio : écris la tienne.' : ''), busy, photo: photo?.jpeg ?? '', thread: me ? null : part, newer: back > 0, picking: erasing ? '' : await read($, pickA), minis, cards: !erasing, tall: emoji, note: me ? '' : erasing ? 'Les tiens s’effacent pour vous deux, les siens chez toi' : '\u{1F512} Lisible sur vos deux PC seulement', now: await $.clock.now() })
     const link = (key: string, label: string, run: () => void) => (
       <Button key={key} label={label} plain onPress={run}>
         <Text color="#ffffff" size="caption">{label}</Text>
@@ -928,14 +968,14 @@ export const register: Register = on => {
       </Box>
     )
     if (scene && 'Svg' in el) {
-      const spots = scene.spots.filter(spot => (erasing ? spot.line.id : spot.line.photo || spot.line.voice))
+      const spots = scene.spots.filter(spot => spot.line.id || spot.line.photo || spot.line.voice)
       const alt = [`${shown}, ${under}`, bio, ...thread.slice(-10).map(line => `${line.mine ? 'Toi' : shown} : ${line.text}`)].filter(Boolean).join('\n')
       return (
         <Box flexDirection="column" alignItems="center" paddingY={1}>
           <Box position="relative">
             <el.Svg source={scene.source} alt={alt} width={scene.width} height={scene.height} />
             <Box position="absolute" top={0} left={0} width="100%" height="100%" flexDirection="column">
-              {[...scene.links.filter(l => l.key === 'older'), ...spots, ...scene.links.filter(l => l.key === 'newer')].flatMap((spot, i, all) => {
+              {[...scene.links.filter(l => l.key === 'older'), ...spots.flatMap(spot => (scene.picker?.line === spot.line ? [spot, scene.picker] : [spot])), ...scene.links.filter(l => l.key === 'newer')].flatMap((spot, i, all) => {
                 const above = all[i - 1]
                 const gap = <Box key={`vide-${i}`} height={0} flexGrow={spot.y - (above ? above.y + above.h : 0)} />
                 if ('label' in spot) {
@@ -948,35 +988,65 @@ export const register: Register = on => {
                     </Box>,
                   ]
                 }
+                if ('signs' in spot) {
+                  return [
+                    gap,
+                    <Box key="choix" height={0} flexGrow={spot.h} flexDirection="row" alignItems="center">
+                      <Box width={0} flexGrow={spot.x + 7} />
+                      {spot.signs.map(sign => (
+                        <Box key={`choix-${sign}`} width={0} flexGrow={36}>
+                          <Button key={`reagir-${sign}`} label={sign === '✕' ? 'Retirer ma réaction' : `Réagir ${sign}`} plain onPress={() => $.clock.after(0, () => void react($, name, spot.line, sign))}>
+                            <el.Svg source={signCard(sign, sign === spot.line.reactions?.mine)} alt={sign} width={34} height={34} />
+                          </Button>
+                        </Box>
+                      ))}
+                      <Box width={0} flexGrow={scene.width - spot.x - 7 - spot.signs.length * 36} />
+                    </Box>,
+                  ]
+                }
                 const { line, x, w, h: tall } = spot
                 const jpeg = line.photo ? minis[line.photo.mini] : ''
-                // En mode supprimer, une croix du côté libre de la bulle ; sinon la photo elle-même.
-                const at = erasing ? (line.mine ? x - 32 : x + w + 8) : x
-                const wide = erasing ? 24 : w
+                // Du côté libre de la bulle : une croix en mode supprimer, sinon de quoi réagir. Une photo et un vocal se touchent aussi.
+                const side = line.mine ? x - 32 : x + w + 8
+                const touch = !erasing && (line.photo || line.voice)
                 return [
                   gap,
                   <Box key={`rang-${line.ts}`} height={0} flexGrow={tall} flexDirection="row" alignItems="center">
-                    <Box width={0} flexGrow={at} />
-                    <Box width={0} flexGrow={wide}>
-                      {erasing ? (
-                        <Button key={`efface-${line.ts}`} label="Supprimer ce message" plain onPress={() => $.clock.after(0, () => void erase($, name, line))}>
-                          <el.Svg source={CROSS} alt="Supprimer ce message" width={24} height={24} />
-                        </Button>
-                      ) : line.voice ? (
-                        <Button key={`ecoute-${line.ts}`} label="Écouter le vocal" plain onPress={() => $.clock.after(0, () => void hear($, line))}>
-                          <el.Svg source={voiceCard(spot, Boolean(hearing?.on && hearing.id === line.voice.file))} alt={line.text} width={w} height={tall} />
-                        </Button>
+                    <Box width={0} flexGrow={line.mine ? side : x} />
+                    {(line.mine ? ['side', 'gap', 'body'] : ['body', 'gap', 'side']).map(part =>
+                      part === 'gap' ? (
+                        <Box key={part} width={0} flexGrow={8} />
+                      ) : part === 'side' ? (
+                        <Box key={part} width={0} flexGrow={24}>
+                          {!line.id ? null : erasing ? (
+                            <Button key={`efface-${line.ts}`} label="Supprimer ce message" plain onPress={() => $.clock.after(0, () => void erase($, name, line))}>
+                              <el.Svg source={CROSS} alt="Supprimer ce message" width={24} height={24} />
+                            </Button>
+                          ) : reachable ? (
+                            <Button key={`reaction-${line.ts}`} label="Réagir à ce message" plain onPress={() => void update($, pickA, was => (was === line.id ? '' : line.id!))}>
+                              <el.Svg source={SMILE} alt="Réagir à ce message" width={24} height={24} />
+                            </Button>
+                          ) : null}
+                        </Box>
                       ) : (
-                        <Button key={`grand-${line.ts}`} label="Voir la photo en grand" plain onPress={() => viewPhoto($, line)}>
-                          {jpeg ? <el.Svg source={shot(jpeg, spot)} alt="Voir la photo en grand" width={w} height={tall} /> : <Text color="#ffffff">Voir la photo</Text>}
-                        </Button>
-                      )}
-                    </Box>
-                    <Box width={0} flexGrow={Math.max(1, scene.width - at - wide)} />
+                        <Box key={part} width={0} flexGrow={w}>
+                          {!touch ? null : line.voice ? (
+                            <Button key={`ecoute-${line.ts}`} label="Écouter le vocal" plain onPress={() => $.clock.after(0, () => void hear($, line))}>
+                              <el.Svg source={voiceCard(spot, Boolean(hearing?.on && hearing.id === line.voice.file))} alt={line.text} width={w} height={tall} />
+                            </Button>
+                          ) : (
+                            <Button key={`grand-${line.ts}`} label="Voir la photo en grand" plain onPress={() => viewPhoto($, line)}>
+                              {jpeg ? <el.Svg source={shot(jpeg, spot)} alt="Voir la photo en grand" width={w} height={tall} /> : <Text color="#ffffff">Voir la photo</Text>}
+                            </Button>
+                          )}
+                        </Box>
+                      ),
+                    )}
+                    <Box width={0} flexGrow={Math.max(1, scene.width - (line.mine ? x + w : side + 24))} />
                   </Box>,
                 ]
               })}
-              <Box height={0} flexGrow={scene.height - Math.max(0, ...[...spots, ...scene.links].map(o => o.y + o.h))} />
+              <Box height={0} flexGrow={scene.height - Math.max(0, ...[...spots, ...scene.links, ...(scene.picker ? [scene.picker] : [])].map(o => o.y + o.h))} />
             </Box>
             <Box position="absolute" left={0} bottom={0} width="100%" height={`${scene.dock}%`} flexDirection="column" alignItems="center" justifyContent="center">
               {controls}
@@ -996,6 +1066,7 @@ export const register: Register = on => {
             <Box key={`mp-${line.ts}`} flexDirection="column">
               <Text color="#b9a8ff" size="caption">{line.mine ? 'Toi' : shown}</Text>
               {line.photo ? link(`photo-${line.ts}`, '\u{1F4F7} Voir la photo', () => void viewPhoto($, line)) : line.voice ? link(`ecoute-${line.ts}`, `▶ ${line.text}`, () => $.clock.after(0, () => void hear($, line))) : <Text color="#ffffff">{line.text}</Text>}
+              {line.reactions ? <Text size="caption">{[line.reactions.theirs, line.reactions.mine].filter(Boolean).join(' ')}</Text> : null}
               {erasing && line.id ? link(`efface-${line.ts}`, '✕ Supprimer', () => $.clock.after(0, () => void erase($, name, line))) : null}
             </Box>
           ))}

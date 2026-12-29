@@ -2,7 +2,7 @@ import type { Private } from '../types'
 
 // La discussion privée, dessinée d'un bloc : fond lumineux, bulles de verre, photos.
 // Tout texte passe par `esc` ; rien ici ne parle à l'extérieur.
-export type Scene = { name: string; under: string; online: boolean; bio: string; busy: boolean; photo: string; thread: Private[] | null; now: number; minis?: Record<string, string>; note?: string; tall?: boolean; cards?: boolean; newer?: boolean }
+export type Scene = { name: string; under: string; online: boolean; bio: string; busy: boolean; photo: string; thread: Private[] | null; now: number; minis?: Record<string, string>; note?: string; tall?: boolean; cards?: boolean; newer?: boolean; picking?: string }
 
 const W = 400
 const PAD = 16
@@ -25,6 +25,7 @@ const esc = (text: string) =>
 
 const GLYPH = /\p{RI}\p{RI}|\p{Extended_Pictographic}[\p{M}\u{1F3FB}-\u{1F3FF}]*(?:\u200d\p{Extended_Pictographic}[\p{M}\u{1F3FB}-\u{1F3FF}]*)*|\P{M}\p{M}*/gu
 const EMOJI = /^(?:\p{RI}\p{RI}|\p{Emoji_Presentation}|\p{Extended_Pictographic}\ufe0f)/u
+export const isEmoji = (text: string) => text.length <= 16 && text.match(GLYPH)?.length === 1 && EMOJI.test(text)
 const glyphs = (text: string): string[] => text.match(GLYPH) ?? []
 
 // Largeur estimée d'un signe, un peu large pour que rien ne dépasse de la bulle.
@@ -129,16 +130,23 @@ function sound(id: string, x: number, y: number, seconds: number, wave: string, 
   return `<circle cx="${x + 26}" cy="${y + 26}" r="16" fill="#fff"/><g fill="#4a32c4">${icon}</g>${fill}<text x="${x + VOICE_W - 14}" y="${y + 30.5}" font-size="12" fill="#fff" text-anchor="end">${time(seconds)}</text>`
 }
 export const voiceCard = (s: Spot, playing: boolean) => svg(s.w, s.h, `<g ${FONT}>${sound('lu', 0, 0, s.line.voice!.seconds, s.line.voice!.wave, playing)}</g>`)
+// Le choix d'une réaction, sous le message touché.
+export type Picker = { line: Private; signs: string[]; x: number; y: number; w: number; h: number }
+export const REACTIONS = ['❤️', '😂', '👍', '😮', '😢', '🔥']
+export const signCard = (sign: string, chosen: boolean) => svg(34, 34, `<g ${FONT}>${chosen ? '<circle cx="17" cy="17" r="16" fill="#fff" fill-opacity=".35"/>' : ''}<text x="17" y="24.5" font-size="21" fill="#fff" text-anchor="middle">${esc(sign)}</text></g>`)
+export const SMILE = svg(24, 24, '<g fill="none" stroke="#fff" stroke-opacity=".6" stroke-width="1.6" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M8 14.2q4 3.8 8 0M9.2 9.4v.6M14.8 9.4v.6"/></g>')
+
 // Les pastilles pour remonter ou redescendre dans l'historique.
 export type Link = { key: 'older' | 'newer'; label: string; x: number; y: number; w: number; h: number }
 const pill = (label: string, x: number, y: number, w: number) => `<rect x="${x + 0.5}" y="${y + 0.5}" width="${w - 1}" height="27" rx="13.5" fill="#5b45c9" stroke="#fff" stroke-opacity=".4"/><text x="${x + w / 2}" y="${y + 18.5}" font-size="12" fill="#fff" text-anchor="middle">${label}</text>`
 export const linkCard = (l: Link) => svg(l.w, l.h, `<g ${FONT}>${pill(l.label, 0, 0, l.w)}</g>`)
 export const CROSS = svg(24, 24, '<circle cx="12" cy="12" r="11" fill="#e5484d" stroke="#fff" stroke-opacity=".6"/><path d="M8 8l8 8M16 8l-8 8" stroke="#fff" stroke-width="2" stroke-linecap="round"/>')
 
-export function discussion(s: Scene): { source: string; width: number; height: number; dock: number; spots: Spot[]; links: Link[]; shown: number } {
+export function discussion(s: Scene): { source: string; width: number; height: number; dock: number; spots: Spot[]; links: Link[]; shown: number; picker: Picker | null } {
   const out: string[] = []
   const spots: Spot[] = []
   const links: Link[] = []
+  let picker: Picker | null = null
   let count = 0
   const addLink = (key: Link['key'], label: string, y: number) => {
     const w = 200
@@ -218,6 +226,26 @@ export function discussion(s: Scene): { source: string; width: number; height: n
         out.push(`<text font-size="${SIZE}">${lines.map((l, n) => `<tspan x="${x + 14}" y="${y + 24 + n * LINE}">${esc(l) || ' '}</tspan>`).join('')}</text>`)
       }
       if (last && !line.mine) out.push(face('eux', s.photo, s.name, PAD + 13, y + h - 13, 13))
+      const given = [line.reactions?.theirs, line.reactions?.mine].filter((sign): sign is string => Boolean(sign))
+      if (given.length) {
+        const box = spots.at(-1)!
+        // Une photo est posée par-dessus le dessin : la réaction passe dessous.
+        const low = line.photo ? 11 : 0
+        const same = given.length === 2 && given[0] === given[1]
+        const w = given.length === 2 ? 46 : 30
+        const x = line.mine ? box.x + 10 : Math.max(box.x + 4, box.x + box.w - 10 - w)
+        out.push(`<rect x="${x}" y="${y + h - 9 + low}" width="${w}" height="23" rx="11.5" fill="#3a2a86" stroke="#fff" stroke-opacity=".45"/><text x="${x + w / 2}" y="${y + h + 7.5 + low}" font-size="13" text-anchor="middle">${same ? `${esc(given[0]!)} 2` : given.map(esc).join(' ')}</text>`)
+        y += last ? low : 14 + low
+      }
+      if (line.id && line.id === s.picking) {
+        const signs = [...REACTIONS, ...(line.reactions?.mine ? ['✕'] : [])]
+        const w = signs.length * 36 + 12
+        const x = line.mine ? W - PAD - w : left
+        const top = y + h + (given.length ? 18 : 6)
+        picker = { line, signs, x, y: top, w, h: 40 }
+        out.push(`<rect x="${x}" y="${top}" width="${w}" height="40" rx="20" fill="#4a37a8" stroke="url(#edge)"/>`)
+        y = top + 40 - h + 4
+      }
       y += h + 4
       if (last) {
         out.push(`<text x="${line.mine ? W - PAD - 4 : left + 4}" y="${y + 11}" font-size="10.5" fill-opacity=".62" text-anchor="${line.mine ? 'end' : 'start'}">${hour(line.ts)}</text>`)
@@ -260,5 +288,5 @@ export function discussion(s: Scene): { source: string; width: number; height: n
     `<linearGradient id="edge" x2=".5" y2="1"><stop stop-color="#fff" stop-opacity=".65"/><stop offset=".5" stop-color="#fff" stop-opacity=".12"/><stop offset="1" stop-color="#fff" stop-opacity=".32"/></linearGradient>` +
     `<clipPath id="cadre"><rect width="${W}" height="${height}" rx="28"/></clipPath>${halo.map(h => h[0]).join('')}${picture}</defs>` +
     `<g clip-path="url(#cadre)"><rect width="${W}" height="${height}" fill="url(#fond)"/>${halo.map(h => h[1]).join('')}<g fill="#fff" ${FONT}>${out.join('')}</g></g></svg>`
-  return { source, width: W, height, dock, spots, links, shown: count }
+  return { source, width: W, height, dock, spots, links, shown: count, picker }
 }
