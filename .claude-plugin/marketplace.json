@@ -19,6 +19,11 @@
       "name": "surnom",
       "source": "./surnom",
       "description": "Donner un surnom à quelqu’un, sur son écran seulement : /surnom"
+    },
+    {
+      "name": "salon",
+      "source": "./salon",
+      "description": "Se parler dans une session partagée sans faire répondre Claude : /dm"
     }
   ]
 }
