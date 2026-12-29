@@ -442,57 +442,70 @@ export const register: Register = on => {
     // Le dernier message envoyé vide le champ ; un message reçu n'efface pas ce qui est en train d'être écrit.
     const sent = thread.filter(line => line.mine).at(-1)?.ts ?? 0
     const under = `${person.online ? 'Connecté' : 'Pas connecté'} · ${title}${nick ? ` · ${name}` : ''}`
-    const scene = plainText ? null : discussion({ name: shown, under, online: Boolean(person.online), bio, busy, photo: photo?.jpeg ?? '', thread: me ? null : thread, now: await $.clock.now() })
-    return (
-      <Box flexDirection="column" gap={1} alignItems="center" paddingY={1}>
-        {scene && 'Svg' in el ? (
-          <el.Svg source={scene.source} alt={[`${shown}, ${under}`, bio, ...thread.slice(-10).map(line => `${line.mine ? 'Toi' : shown} : ${line.text}`)].filter(Boolean).join('\n')} width={scene.width} height={scene.height} />
+    const scene = plainText ? null : discussion({ name: shown, under, online: Boolean(person.online), bio: bio || (me ? 'Pas encore de bio : écris la tienne.' : ''), busy, photo: photo?.jpeg ?? '', thread: me ? null : thread, now: await $.clock.now() })
+    // Ce qui se touche, posé sur la plaque de verre du bas. Les couleurs sont fixes : le fond est toujours sombre.
+    const controls = me ? (
+      <Box flexDirection="column" gap={1} width="86%">
+        <Input
+          key="bio"
+          placeholder="Ta bio"
+          value={bio}
+          submitLabel="enregistrer"
+          onSubmit={(text: string) => $.clock.after(0, () => void setBio($, text).then(failed => $.ui.toast(failed ?? 'Bio changée')).catch(() => $.ui.toast('Bio non changée')))}
+        />
+        <Box justifyContent="center">
+          <Button key="photo" label="Changer ma photo" onPress={() => $.clock.after(0, () => void choose($, ''))} />
+        </Box>
+      </Box>
+    ) : (
+      <Box flexDirection="column" gap={0.5} width="86%">
+        {reachable ? (
+          <Input
+            key={`dm-${sent}`}
+            placeholder={`Écrire à ${shown}`}
+            submitLabel="envoyer"
+            onSubmit={(text: string) => $.clock.after(0, () => void sendPrivate($, name, text))}
+          />
         ) : (
-          <Box flexDirection="column" alignItems="center">
-            <Text bold>{shown}</Text>
-            <Text dimColor>{under}</Text>
-            {busy ? <Text color="claude">Claude travaille sur sa demande</Text> : null}
-            {bio ? <Text>{bio}</Text> : null}
-          </Box>
+          <Text color="#ffffff">Cette personne doit mettre à jour le module salon pour recevoir tes messages privés.</Text>
         )}
-        {me && !bio ? <Text dimColor>Pas encore de bio : écris la tienne.</Text> : null}
-        {me ? (
-          <Box flexDirection="column" gap={1}>
-            <Input
-              key="bio"
-              placeholder="Ta bio"
-              value={bio}
-              submitLabel="enregistrer"
-              onSubmit={(text: string) => $.clock.after(0, () => void setBio($, text).then(failed => $.ui.toast(failed ?? 'Bio changée')).catch(() => $.ui.toast('Bio non changée')))}
-            />
-            <Button key="photo" label="Changer ma photo" onPress={() => $.clock.after(0, () => void choose($, ''))} />
-          </Box>
-        ) : (
-          <Box flexDirection="column" gap={1} width="100%">
-            {plainText
-              ? thread.slice(-20).map(line => (
-                  <Box key={`mp-${line.ts}`} flexDirection="column">
-                    <Text dimColor>{line.mine ? 'Toi' : shown}</Text>
-                    <Text>{line.text}</Text>
-                  </Box>
-                ))
-              : null}
-            {reachable ? (
-              <Input
-                key={`dm-${sent}`}
-                placeholder={`Écrire à ${nick ?? name}`}
-                submitLabel="envoyer"
-                onSubmit={(text: string) => $.clock.after(0, () => void sendPrivate($, name, text))}
-              />
-            ) : (
-              <Text dimColor>Cette personne doit mettre à jour le module salon pour recevoir tes messages privés.</Text>
-            )}
-            <Box flexDirection="row" gap={2} justifyContent="space-between" alignItems="center">
-              <Text dimColor size="caption">{'\u{1F512} Chiffré : seuls vos deux PC peuvent lire'}</Text>
-              {thread.length && 'Svg' in el ? <Button key="texte" label={plainText ? 'Voir les bulles' : 'Copier du texte'} plain onPress={() => void update($, asTextA, was => !was)} /> : null}
+        <Box flexDirection="row" gap={1} justifyContent="space-between" alignItems="center">
+          <Text color="#cfc8f2" size="caption">{'\u{1F512} Lisible sur vos deux PC seulement'}</Text>
+          {thread.length && 'Svg' in el ? (
+            <Button key="texte" label={plainText ? 'Voir les bulles' : 'Copier du texte'} plain onPress={() => void update($, asTextA, was => !was)}>
+              <Text color="#ffffff" size="caption">{plainText ? 'Voir les bulles' : 'Copier du texte'}</Text>
+            </Button>
+          ) : null}
+        </Box>
+      </Box>
+    )
+    if (scene && 'Svg' in el) {
+      const alt = [`${shown}, ${under}`, bio, ...thread.slice(-10).map(line => `${line.mine ? 'Toi' : shown} : ${line.text}`)].filter(Boolean).join('\n')
+      return (
+        <Box flexDirection="column" alignItems="center" paddingY={1}>
+          <Box position="relative">
+            <el.Svg source={scene.source} alt={alt} width={scene.width} height={scene.height} />
+            <Box position="absolute" left={0} bottom={0} width="100%" height={`${scene.dock}%`} flexDirection="column" alignItems="center" justifyContent="center">
+              {controls}
             </Box>
           </Box>
-        )}
+        </Box>
+      )
+    }
+    return (
+      <Box flexDirection="column" gap={1} alignItems="center" padding={1} borderStyle="round" borderColor="#7a5cf0" backgroundColor="#1d1147">
+        <Text bold color="#ffffff">{shown}</Text>
+        <Text color="#cfc8f2">{busy ? 'Claude travaille sur sa demande' : under}</Text>
+        {bio ? <Text color="#ffffff">{bio}</Text> : null}
+        <Box flexDirection="column" gap={1} width="86%">
+          {thread.slice(-20).map(line => (
+            <Box key={`mp-${line.ts}`} flexDirection="column">
+              <Text color="#b9a8ff" size="caption">{line.mine ? 'Toi' : shown}</Text>
+              <Text color="#ffffff">{line.text}</Text>
+            </Box>
+          ))}
+        </Box>
+        {controls}
       </Box>
     )
   })

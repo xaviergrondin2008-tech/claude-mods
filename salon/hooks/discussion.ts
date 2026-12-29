@@ -105,7 +105,10 @@ function face(id: string, jpeg: string, name: string, cx: number, cy: number, r:
 
 const SAME = 5 * 60_000
 
-export function discussion(s: Scene): { source: string; width: number; height: number } {
+// La plaque du bas, où le panneau pose le champ et les boutons : sa hauteur, marges comprises.
+const DOCK = 148
+
+export function discussion(s: Scene): { source: string; width: number; height: number; dock: number } {
   const out: string[] = []
   // L'en-tête : une plaque de verre avec la photo, le nom et l'état.
   const bio = s.bio ? wrap(s.bio, 250).slice(0, 4) : []
@@ -116,7 +119,7 @@ export function discussion(s: Scene): { source: string; width: number; height: n
   out.push(`<text x="${PAD + 90}" y="${PAD + 40}" font-size="19" font-weight="650">${esc(short(s.name, 20, 250))}</text>`)
   out.push(`<text x="${PAD + 90}" y="${PAD + 61}" font-size="12.5" fill="#fff" fill-opacity=".78">${esc(short(s.busy ? 'Claude travaille sur sa demande' : s.under, 12.5, 255))}</text>`)
   bio.forEach((line, i) => out.push(`<text x="${PAD + 90}" y="${PAD + 84 + i * 18}" font-size="13" fill-opacity=".92">${esc(line)}</text>`))
-  let y = PAD + head + 18
+  let y = PAD + head + (s.thread ? 18 : 0)
 
   if (s.thread) {
     let spent = 0
@@ -164,7 +167,11 @@ export function discussion(s: Scene): { source: string; width: number; height: n
       }
     })
   }
-  const height = Math.ceil(y + 4)
+  // Le panneau place le bas en pourcentage entier de la hauteur : la hauteur s'y ajuste.
+  const dock = Math.ceil((100 * DOCK) / (y + DOCK))
+  const height = Math.ceil((y * 100) / (100 - dock))
+  const top = Math.round(height - (height * dock) / 200 - DOCK / 2)
+  out.push(`<rect x="${PAD}" y="${top + PAD}" width="${W - PAD * 2}" height="${DOCK - PAD * 2}" rx="26" fill="url(#glass)" stroke="url(#edge)"/><path d="M${PAD + 26} ${top + PAD + 1.5}H${W - PAD - 26}" stroke="#fff" stroke-opacity=".28" stroke-linecap="round"/>`)
   const picture = s.photo ? `<clipPath id="rond"><circle cx="48" cy="48" r="48"/></clipPath><image id="eux" href="data:image/jpeg;base64,${s.photo}" width="96" height="96" clip-path="url(#rond)"/>` : ''
   // Des halos de couleur sous le verre : c'est eux qu'on voit à travers les bulles.
   const glow: [number, number, number, string][] = [[330, 0.04, 210, '#8b5cff'], [40, 0.3, 200, '#e04bc8'], [380, 0.58, 220, '#2f7bff'], [60, 0.9, 210, '#7a3cff']]
@@ -177,5 +184,5 @@ export function discussion(s: Scene): { source: string; width: number; height: n
     `<linearGradient id="edge" x2=".5" y2="1"><stop stop-color="#fff" stop-opacity=".65"/><stop offset=".5" stop-color="#fff" stop-opacity=".12"/><stop offset="1" stop-color="#fff" stop-opacity=".32"/></linearGradient>` +
     `<clipPath id="cadre"><rect width="${W}" height="${height}" rx="28"/></clipPath>${halo.map(h => h[0]).join('')}${picture}</defs>` +
     `<g clip-path="url(#cadre)"><rect width="${W}" height="${height}" fill="url(#fond)"/>${halo.map(h => h[1]).join('')}<g fill="#fff" ${FONT}>${out.join('')}</g></g></svg>`
-  return { source, width: W, height }
+  return { source, width: W, height, dock }
 }
