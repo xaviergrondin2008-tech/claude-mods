@@ -14,7 +14,7 @@ const MAX_SECONDS = 120
 const MARK = /^🎤 Vocal (\d{1,3}) s · vocal:([0-9a-f]{64})$/u
 // La ligne d'un vocal dans la conversation : son texte porte tout ce qu'il faut pour l'écouter.
 const ROW = 'message-vocal'
-const LINE = /^\u{1F3A4} (.{1,60}) · (\d{1,3}) s · vocal:([0-9a-f]{64})$/u
+const LINE = /^(?:\u{1F3A4} )?(.{1,60}) · (\d{1,3}) s · vocal:([0-9a-f]{64})$/u
 const PS = ['powershell.exe', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File']
 
 type $ = EngineInterface
@@ -197,7 +197,8 @@ export const register: Register = on => {
   })
 
   on('ui.render', { component: 'CommandOutput', props: { command: ['message-vocal', 'vocal:message-vocal'] } }, async ($, e, next) => {
-    const found = LINE.exec(e.props.text.trim())
+    // Un module ne répond pas à la commande qu’il lance lui-même : la ligne se lit dans les arguments.
+    const found = LINE.exec(e.props.args.trim()) ?? LINE.exec(e.props.text.trim())
     if (!found) return next(e)
     const [, who, seconds, id] = found as unknown as [string, string, string, string]
     const playing = (await read($, playingA)) === id

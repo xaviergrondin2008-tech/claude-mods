@@ -1,1 +1,1 @@
-{ "name": "vocal", "version": "0.3.0", "description": "Messages vocaux dans une session Claude Code partagée", "types": "./types/index.d.ts" }
+{ "name": "vocal", "version": "0.3.1", "description": "Messages vocaux dans une session Claude Code partagée", "types": "./types/index.d.ts" }
