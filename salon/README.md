@@ -15,6 +15,7 @@ Chez un invité, `salon` doit être installé **avant** `shared-session`, sinon 
 
 - `/photo` : choisis une image, elle remplace le rond de couleur à côté de ton nom chez tous ceux qui ont ce module (Windows).
 - `/photo off` : la retire.
+- Ta propre photo s'affiche à droite de tes messages, celle des autres à gauche des leurs.
 
 L'image est recadrée en carré et réduite à 96 × 96 avant l'envoi ; l'original et ses informations (lieu, date) ne partent pas. Elle passe par le serveur du plugin de partage, et elle est renvoyée à chaque nouveau salon que tu rejoins, jusqu'à `/photo off`.
 

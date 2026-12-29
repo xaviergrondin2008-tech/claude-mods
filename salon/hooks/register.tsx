@@ -242,6 +242,31 @@ function faces(node: any, f: Faces): any {
   return children === node.children ? node : { ...node, children }
 }
 
+const listOf = (children: any): any[] => (Array.isArray(children) ? children : children === undefined ? [] : [children])
+const isFace = (node: any, name: string) => node?.type === 'Svg' && node.props?.alt === name && node.props.width === node.props.height
+
+// Mes propres messages : la bulle est à droite, donc ma photo se met juste à côté, à droite.
+function beside(tree: any, name: string, f: Faces, el: any): any {
+  const { Box } = el
+  const [head, ...rest] = tree?.type === 'Box' ? listOf(tree.children) : []
+  const drawn = head?.type === 'Box' && rest.length ? listOf(head.children).find(child => isFace(child, name)) : undefined
+  const photo = Object.hasOwn(f.photos, name) ? f.photos[name] : undefined
+  if (!photo && !drawn) return tree
+  const face = faces(photo ? <el.Svg source="" alt={name} width={32} height={32} /> : drawn, f)
+  const line = drawn ? { ...head, props: { ...head.props, justifyContent: 'flex-end' }, children: listOf(head.children).filter(child => child !== drawn) } : null
+  return (
+    <Box flexDirection="column">
+      {line}
+      <Box flexDirection="row" gap={1} alignItems="flex-start">
+        <Box flexDirection="column" flexGrow={1} flexShrink={1}>
+          {drawn ? rest : tree}
+        </Box>
+        <Box flexShrink={0}>{face}</Box>
+      </Box>
+    </Box>
+  )
+}
+
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     const started = await next(e)
@@ -270,7 +295,15 @@ export const register: Register = on => {
     return { text: asked ? 'Je prépare ta photo…' : 'Choisis ta photo dans la fenêtre qui s’ouvre.', isTextDisplayOnly: true }
   })
 
-  on('ui.render', { component: ['UserMessage', 'CommandOutput'] }, async ($, e, next) => faces(await next(e), await facesFor($, $.ui.resolve(e).Button)))
+  on('ui.render', { component: 'UserMessage' }, async ($, e, next) => {
+    const tree = await next(e)
+    const el = $.ui.resolve(e)
+    const f = await facesFor($, el.Button)
+    const room = await read($, roomA)
+    const me = room && PERSON.has(e.props.origin.kind) && 'Svg' in el ? (await read($, peopleA)).find(p => isMe(p, room)) : undefined
+    return me ? beside(tree, me.name, f, el) : faces(tree, f)
+  })
+  on('ui.render', { component: 'CommandOutput' }, async ($, e, next) => faces(await next(e), await facesFor($, $.ui.resolve(e).Button)))
   on('ui.render', { component: 'Pane', requestId: 'shared-room' }, async ($, e, next) => faces(await next(e), await facesFor($, $.ui.resolve(e).Button)))
 
   on('command.run', { command: 'profil' }, async ($, e) => {
