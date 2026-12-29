@@ -1,12 +1,14 @@
 import { atom, read, update } from 'claude-code'
-import type { EngineInterface, Register, ThemeSetArgs } from 'claude-code'
+import type { EngineInterface, Register, ThemeSetArgs, ThemeTypeRule } from 'claude-code'
 
-import type { ChatLine, SceneName } from '../types'
+import type { ChatLine, FontName, SceneName } from '../types'
 import { makeColors } from './make-colors.js'
 import { SCENES } from './scene'
 
 const sceneA = atom({ plugin: 'fond', key: 'scene' } as const, null as SceneName | null)
 
+// La police choisie ici : une affaire de goût, elle ne part pas au salon.
+const fontA = atom({ plugin: 'fond', key: 'font' } as const, 'normale' as FontName)
 const atA = atom({ plugin: 'fond', key: 'at' } as const, 0)
 const modeA = atom({ plugin: 'shared-session', key: 'mode' } as const, 'idle')
 const roomA = atom({ plugin: 'shared-session', key: 'room' } as const, null)
@@ -73,8 +75,28 @@ function lookOf(name: SceneName): ThemeSetArgs {
   }
 }
 
-async function wear($: EngineInterface, name: SceneName) {
-  return $.theme.set(lookOf(name))
+const FONTS = {
+  normale: null,
+  manuscrite: { fontFamily: ['cursive'], fontSize: 17, lineHeight: 26 },
+  livre: { fontFamily: ['serif'], fontSize: 16, lineHeight: 25 },
+  machine: { fontFamily: ['mono'], fontSize: 14, lineHeight: 23 },
+  code: { fontFamily: ['code'], fontSize: 14, lineHeight: 23 },
+  simple: { fontFamily: ['sans'], fontSize: 15, lineHeight: 24 },
+} as const satisfies Record<FontName, ThemeTypeRule | null>
+const FONT_ORDER = Object.keys(FONTS) as FontName[]
+const isFont = (name: unknown): name is FontName => (FONT_ORDER as unknown[]).includes(name)
+
+// Le fond et la police ne font qu'un seul thème : ils se posent ensemble.
+async function wear($: EngineInterface, name: SceneName | null) {
+  const font = FONTS[await read($, fontA)]
+  const look = name ? lookOf(name) : null
+  if (!look && !font) {
+    await $.theme.clear()
+    return { isDrawn: true as const }
+  }
+  if (!font) return $.theme.set(look!)
+  const { fontFamily } = font
+  return $.theme.set({ ...look, style: { ...look?.style, Text: font, Heading: { fontFamily }, ToolUse: { ...look?.style?.ToolUse, fontFamily } } })
 }
 
 function lastChoice(chat: readonly ChatLine[]): { at: number; scene: SceneName | null } | null {
@@ -93,8 +115,7 @@ async function follow($: EngineInterface, chat: readonly ChatLine[]) {
   await update($, atA, () => choice.at)
   if (choice.scene === now) return
   await update($, sceneA, () => choice.scene)
-  if (choice.scene) await wear($, choice.scene)
-  else await $.theme.clear()
+  await wear($, choice.scene)
 }
 
 // Dit le choix au salon ; faux quand la session n'est pas partagée.
@@ -122,8 +143,11 @@ export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     const started = await next(e)
     await $.command.register({ name: 'fond', description: 'Fond d’écran : /fond coucher, /fond nuit, /fond orage, /fond off' })
+    await $.command.register({ name: 'police', description: 'Police du chat : /police pour essayer la suivante, ou /police manuscrite, livre, machine, code, simple, normale' })
+    const font = await $.store.get('font')
+    if (isFont(font)) await update($, fontA, () => font)
     const kept = await read($, sceneA)
-    if (kept) await wear($, kept)
+    if (kept || (await read($, fontA)) !== 'normale') await wear($, kept)
     const chat = await read($, chatA)
     await follow($, chat)
     // Un fond choisi avant la synchronisation : l'hôte le dit au salon.
@@ -141,7 +165,7 @@ export const register: Register = on => {
     const asked = e.args.trim().toLowerCase()
     if (asked === 'off') {
       await update($, sceneA, () => null)
-      await $.theme.clear()
+      await wear($, null)
       return { text: `Fond retiré.${await told($, 'off')}` }
     }
     const now = await read($, sceneA)
@@ -151,6 +175,17 @@ export const register: Register = on => {
     const set = await wear($, name)
     const sent = await told($, name)
     return { text: (set.isDrawn ? `Fond « ${name} » activé. /fond off pour l’enlever.` : `Fond non affiché : ${set.reason}`) + sent }
+  })
+
+  on('command.run', { command: 'police' }, async ($, e) => {
+    const asked = e.args.trim().toLowerCase()
+    const now = await read($, fontA)
+    const name = asked === '' ? FONT_ORDER[(FONT_ORDER.indexOf(now) + 1) % FONT_ORDER.length] : asked === 'off' ? 'normale' : asked
+    if (!isFont(name)) return { text: `Choix possibles : ${FONT_ORDER.map(f => `/police ${f}`).join(', ')}` }
+    await update($, fontA, () => name)
+    await $.store.set('font', name)
+    const set = await wear($, await read($, sceneA))
+    return { text: set.isDrawn ? `Police « ${name} ». Tape /police pour essayer la suivante.` : `Police non affichée : ${set.reason}` }
   })
 
   on('ui.render', { component: 'Backdrop' }, ($, e, next) => {
