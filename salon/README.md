@@ -38,4 +38,5 @@ Ouvre le profil de quelqu'un : en bas, un champ permet de lui écrire en privé.
 - Les clés publiques passent par le serveur de partage et ne sont pas vérifiées entre personnes : ne t'en sers pas pour des secrets importants.
 - 1 200 octets par message. La discussion est gardée pendant la session, pas au-delà des 100 dernières lignes du chat.
 - La discussion est dessinée en bulles de verre. « Copier du texte » la montre en texte simple, pour copier un message ou un lien.
-- « 📷 Photo » envoie une image (JPG, PNG, BMP ou GIF, sans animation). Elle est recopiée en JPEG de 2 000 pixels au plus, sans position ni autres informations cachées, puis chiffrée. « Ouvrir la photo » la range dans Téléchargements et l’ouvre.
+- « 📷 Photo » envoie une image (JPG, PNG, BMP ou GIF, sans animation). Elle est recopiée en JPEG de 2 000 pixels au plus, sans position ni autres informations cachées, puis chiffrée. Un clic sur une photo l’ouvre en grand ; « Télécharger » la range dans Téléchargements et l’ouvre.
+- « Supprimer » montre une croix à côté de chaque message. Tes messages s’effacent des deux côtés, ceux de l’autre chez toi seulement. Le serveur garde la version chiffrée, et une photo déjà téléchargée reste sur le PC.

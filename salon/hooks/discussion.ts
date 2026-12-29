@@ -109,8 +109,19 @@ const SAME = 5 * 60_000
 // La plaque du bas, où le panneau pose le champ et les boutons : sa hauteur, marges comprises.
 const DOCK = 148
 
-export function discussion(s: Scene): { source: string; width: number; height: number; dock: number } {
+// Où se trouve chaque message dans le dessin, pour poser dessus ce qui se clique.
+export type Spot = { line: Private; x: number; y: number; w: number; h: number; tail: boolean }
+
+const svg = (w: number, h: number, inside: string) => `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}">${inside}</svg>`
+const image = (jpeg: string, w: number, h: number, fit: 'slice' | 'meet') => `<image href="data:image/jpeg;base64,${jpeg}" width="${w}" height="${h}" preserveAspectRatio="xMidYMid ${fit}" clip-path="url(#c)"/>`
+// Une photo de la discussion, seule, à la même forme que sa bulle.
+export const shot = (jpeg: string, s: Spot) => svg(s.w, s.h, `<clipPath id="c"><path d="${bubble(0, 0, s.w, s.h, s.line.mine, s.tail)}"/></clipPath>${image(jpeg, s.w, s.h, 'slice')}`)
+export const large = (jpeg: string, w: number, h: number) => svg(w, h, `<clipPath id="c"><rect width="${w}" height="${h}" rx="16"/></clipPath>${image(jpeg, w, h, 'meet')}`)
+export const CROSS = svg(24, 24, '<circle cx="12" cy="12" r="11" fill="#e5484d" stroke="#fff" stroke-opacity=".6"/><path d="M8 8l8 8M16 8l-8 8" stroke="#fff" stroke-width="2" stroke-linecap="round"/>')
+
+export function discussion(s: Scene): { source: string; width: number; height: number; dock: number; spots: Spot[] } {
   const out: string[] = []
+  const spots: Spot[] = []
   const pictures: { at: number; id: string; x: number; y: number; w: number; h: number }[] = []
   // L'en-tête : une plaque de verre avec la photo, le nom et l'état.
   const bio = s.bio ? wrap(s.bio, 250).slice(0, 4) : []
@@ -156,16 +167,20 @@ export function discussion(s: Scene): { source: string; width: number; height: n
         h = Math.max(60, Math.round(line.photo.h * k))
         const x = line.mine ? W - PAD - w : left
         const shape = bubble(x, y, w, h, line.mine, last)
+        spots.push({ line, x, y, w, h, tail: last })
         pictures.push({ at: out.length, id: line.photo.mini, x, y, w, h })
         out.push(`<path d="${shape}" fill="url(#glass)"/><text x="${x + w / 2}" y="${y + h / 2 + 8}" font-size="22" text-anchor="middle">📷</text>`, `<path d="${shape}" fill="none" stroke="url(#edge)" stroke-width="1.5"/>`)
       } else if (big) {
         h = 48
+        const w = Math.ceil(widthOf(line.text.trim(), 38))
+        spots.push({ line, x: line.mine ? W - PAD - w : left, y, w, h, tail: last })
         out.push(`<text x="${line.mine ? W - PAD : left}" y="${y + 38}" font-size="38" text-anchor="${line.mine ? 'end' : 'start'}">${esc(line.text.trim())}</text>`)
       } else {
         const lines = wrap(line.text, TEXT_MAX)
         const w = Math.max(42, Math.min(TEXT_MAX, ...[Math.max(...lines.map(l => widthOf(l, SIZE)))]) + 28)
         h = lines.length * LINE + 18
         const x = line.mine ? W - PAD - w : left
+        spots.push({ line, x, y, w, h, tail: last })
         out.push(`<path d="${bubble(x, y, w, h, line.mine, last)}" fill="url(#${line.mine ? 'mine' : 'glass'})" stroke="url(#edge)"/><path d="M${x + 16} ${y + 1.5}H${x + w - 16}" stroke="#fff" stroke-opacity="${line.mine ? '.32' : '.22'}" stroke-linecap="round"/>`)
         out.push(`<text font-size="${SIZE}">${lines.map((l, n) => `<tspan x="${x + 14}" y="${y + 24 + n * LINE}">${esc(l) || ' '}</tspan>`).join('')}</text>`)
       }
@@ -207,5 +222,5 @@ export function discussion(s: Scene): { source: string; width: number; height: n
     `<linearGradient id="edge" x2=".5" y2="1"><stop stop-color="#fff" stop-opacity=".65"/><stop offset=".5" stop-color="#fff" stop-opacity=".12"/><stop offset="1" stop-color="#fff" stop-opacity=".32"/></linearGradient>` +
     `<clipPath id="cadre"><rect width="${W}" height="${height}" rx="28"/></clipPath>${halo.map(h => h[0]).join('')}${picture}</defs>` +
     `<g clip-path="url(#cadre)"><rect width="${W}" height="${height}" fill="url(#fond)"/>${halo.map(h => h[1]).join('')}<g fill="#fff" ${FONT}>${out.join('')}</g></g></svg>`
-  return { source, width: W, height, dock }
+  return { source, width: W, height, dock, spots }
 }

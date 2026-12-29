@@ -1,8 +1,8 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import { discussion } from './discussion'
-import type { ChatLine, Person, Photos, Private, PrivatePhoto, Room, Seen } from '../types'
+import { CROSS, discussion, large, shot } from './discussion'
+import type { ChatLine, Person, Photos, Private, PrivatePhoto, Room, Seen, View } from '../types'
 
 const seenA = atom({ plugin: 'salon', key: 'seen' } as const, null as Seen | null)
 const photosA = atom({ plugin: 'salon', key: 'photos' } as const, {} as Photos)
@@ -16,6 +16,9 @@ const threadsA = atom({ plugin: 'salon', key: 'threads' } as const, {} as Record
 const seenPrivateA = atom({ plugin: 'salon', key: 'seenPrivate' } as const, null as Seen | null)
 // Fichier de la miniature au salon → l'image, déchiffrée (JPEG, base64).
 const minisA = atom({ plugin: 'salon', key: 'minis' } as const, {} as Record<string, string>)
+// Le mode « supprimer », et la photo ouverte en grand.
+const eraseA = atom({ plugin: 'salon', key: 'erase' } as const, false)
+const viewA = atom({ plugin: 'salon', key: 'view' } as const, null as View | null)
 // La discussion en texte simple, pour copier un message ou un lien.
 const asTextA = atom({ plugin: 'salon', key: 'asText' } as const, false)
 const workingA = atom({ plugin: 'shared-session', key: 'working' } as const, null as { by: string } | null)
@@ -115,10 +118,10 @@ async function files($: EngineInterface, room: Room, path: string, lines: string
 }
 
 // Une image JPEG de petite taille, rien d'autre.
-async function jpegOf($: EngineInterface, path: string): Promise<string> {
+async function jpegOf($: EngineInterface, path: string, max = PHOTO_MAX): Promise<string> {
   const { base64 } = await $.fs.read(path, { as: 'bytes' })
   // « /9j/ » : les trois premiers octets d’un JPEG.
-  if (base64.length > (PHOTO_MAX * 4) / 3 || !/^\/9j\/[A-Za-z0-9+/]+=*$/.test(base64)) throw new Error('photo illisible')
+  if (base64.length > (max * 4) / 3 + 4 || !/^\/9j\/[A-Za-z0-9+/]+=*$/.test(base64)) throw new Error('photo illisible')
   return base64
 }
 
@@ -193,6 +196,7 @@ async function titleOf($: EngineInterface, p: Person): Promise<string> {
 async function openProfile($: EngineInterface, name: string) {
   const opened = $.ui.open({ id: PROFILE, title: 'Profil', closeOnEscape: true })
   await update($, profileA, () => name)
+  await update($, eraseA, () => false)
   await opened
 }
 
@@ -294,6 +298,12 @@ const seatsOf = (p: Person) => [p.id, ...(p.seats ?? [])]
 // La clé de quelqu'un, par ses places au salon : le nom seul ne prouve rien.
 const keyOf = (p: Person, keys: Record<string, string>) => seatsOf(p).map(seat => keys[seat]).filter(Boolean).at(-1)
 
+const PHOTO_VIEW = 'salon-photo'
+const VIEW_MAX = 92_000
+// Un message est désigné par le début de son texte chiffré : tiré au hasard, et le même sur les deux PC.
+const ID = 22
+const ERASED = /^\u{1F5D1}\u{FE0F} Supprimé · ([A-Za-z0-9+/]{22})$/u
+const HIDDEN_MAX = 300
 const PICTURE = /^\u{1F4F7} Photo · (\d{1,3})x(\d{1,3}) · mini:([0-9a-f]{64}) · photo:([0-9a-f]{64})$/u
 const MINI_MAX = 16_000
 const FULL_MAX = 4_000_000
@@ -339,6 +349,29 @@ async function loadMinis($: EngineInterface) {
   }
 }
 
+// Les messages lus par une version d'avant n'ont pas d'identifiant : le chat le donne.
+async function nameOld($: EngineInterface, chat: ChatLine[]) {
+  if (!Object.values(await read($, threadsA)).flat().some(line => !line.id)) return
+  const ids = new Map(chat.flatMap(line => { const sealed = PRIVATE.exec(line.text)?.[2]; return sealed ? [[line.ts, sealed.slice(0, ID)] as const] : [] }))
+  await update($, threadsA, all => Object.fromEntries(Object.entries(all).map(([name, lines]) => [name, lines.map(line => (line.id || !ids.has(line.ts) ? line : { ...line, id: ids.get(line.ts)! }))])))
+}
+
+const hiddenHere = async ($: EngineInterface) => { const kept = await $.store.get('hidden'); return Array.isArray(kept) ? kept.filter((id): id is string => typeof id === 'string') : [] }
+
+// Les miens s'effacent des deux côtés ; ceux de l'autre, seulement ici.
+async function erase($: EngineInterface, name: string, line: Private) {
+  try {
+    if (!line.id) throw new Error('message trop ancien')
+    const id = line.id
+    if (line.mine) await deliver($, await recipient($, name), `\u{1F5D1}\u{FE0F} Supprimé · ${id}`)
+    await $.store.set('hidden', [...(await hiddenHere($)).filter(old => old !== id), id].slice(-HIDDEN_MAX))
+    await update($, threadsA, all => ({ ...all, [name]: (all[name] ?? []).filter(l => l.id !== id) }))
+    $.ui.toast(line.mine ? 'Message supprimé pour vous deux' : 'Message supprimé chez toi')
+  } catch (error) {
+    $.ui.toast(`Message non supprimé : ${String((error as Error)?.message ?? error)}`)
+  }
+}
+
 let keyTold = { room: '', at: 0 }
 let reading: Promise<void> = Promise.resolve()
 function readPrivate($: EngineInterface) {
@@ -347,6 +380,7 @@ function readPrivate($: EngineInterface) {
       const room = await read($, roomA)
       if (!room || (await $.session.info()).platform !== 'windows') return
       const chat = await read($, chatA)
+      await nameOld($, chat)
       const people = await read($, peopleA)
       const keys = { ...(await read($, keysA)) }
       for (const line of chat) {
@@ -380,13 +414,22 @@ function readPrivate($: EngineInterface) {
       if (!found.length) return showMinis($)
       const opened = (await secret($, { open: found.map(f => f.ask) })).opened ?? []
       const writers = new Set<string>()
-      const read_ = found.flatMap((f, i) => (opened[i] ? [{ name: f.name, line: { mine: f.ask.mine, ...readLine(tidy(from64(opened[i]!)), f.ask.peer), ts: f.ts } }] : []))
+      const read_ = found.flatMap((f, i) => (opened[i] ? [{ name: f.name, line: { mine: f.ask.mine, ...readLine(tidy(from64(opened[i]!)), f.ask.peer), ts: f.ts, id: f.ask.sealed.slice(0, ID) } }] : []))
+      const hidden = new Set(await hiddenHere($))
       await update($, threadsA, all => {
         const next = { ...all }
-        for (const { name, line } of read_) next[name] = [...(next[name] ?? []), line].slice(-THREAD_MAX)
+        for (const { name, line } of read_) {
+          const gone = ERASED.exec(line.text)?.[1]
+          // Chacun n'efface que ses propres messages.
+          if (gone) next[name] = (next[name] ?? []).filter(l => l.id !== gone || l.mine !== line.mine)
+          else if (!hidden.has(line.id)) next[name] = [...(next[name] ?? []), line].slice(-THREAD_MAX)
+        }
         return next
       })
-      for (const { name, line } of read_) if (!line.mine) writers.add(name)
+      const left = await read($, threadsA)
+      for (const { name, line } of read_) if (!line.mine && left[name]?.some(l => l.id === line.id)) writers.add(name)
+      const open = await read($, viewA)
+      if (open && !Object.values(left).flat().some(l => l.id === open.line.id)) await update($, viewA, () => null)
       const nicks = await read($, namesA)
       for (const name of writers) {
         const who = Object.hasOwn(nicks, name) ? nicks[name] : name
@@ -448,6 +491,24 @@ async function sendPhoto($: EngineInterface, name: string) {
     $.ui.toast(`Photo non envoyée : ${String((error as Error)?.message ?? error)}`)
   } finally {
     sending = false
+  }
+}
+
+// La photo en grand : le panneau s'ouvre avec la miniature, la vraie la remplace dès qu'elle est là.
+async function viewPhoto($: EngineInterface, line: Private) {
+  const opened = $.ui.open({ id: PHOTO_VIEW, title: 'Photo', placement: 'full', closeOnEscape: true })
+  const photo = line.photo!
+  try {
+    const mini = (await read($, minisA))[photo.mini] ?? ''
+    await update($, viewA, () => ({ line, jpeg: mini, w: photo.w, h: photo.h, sharp: false }))
+    await opened
+    const file = await fetchPhoto($, photo.full, photo, line.mine, FULL_MAX)
+    const size = /^OK (\d{1,4})x(\d{1,4})/m.exec(await runImage($, ['-View', file]))
+    if (!size) throw new Error('fichier illisible')
+    const jpeg = await jpegOf($, `${await folder($)}/vue.jpg`, VIEW_MAX)
+    await update($, viewA, was => (was?.line.ts === line.ts ? { line, jpeg, w: Number(size[1]), h: Number(size[2]), sharp: true } : was))
+  } catch (error) {
+    $.ui.toast(`Photo pas chargée en grand : ${String((error as Error)?.message ?? error)}`)
   }
 }
 
@@ -547,8 +608,9 @@ export const register: Register = on => {
     // Le dernier message envoyé vide le champ ; un message reçu n'efface pas ce qui est en train d'être écrit.
     const sent = thread.filter(line => line.mine).at(-1)?.ts ?? 0
     const under = `${person.online ? 'Connecté' : 'Pas connecté'} · ${title}${nick ? ` · ${name}` : ''}`
-    const scene = plainText ? null : discussion({ name: shown, under, online: Boolean(person.online), bio: bio || (me ? 'Pas encore de bio : écris la tienne.' : ''), busy, photo: photo?.jpeg ?? '', thread: me ? null : thread, minis: await read($, minisA), note: me ? '' : '\u{1F512} Lisible sur vos deux PC seulement', now: await $.clock.now() })
-    const latest = thread.slice(-20).filter(line => line.photo).at(-1)
+    const erasing = !me && thread.length > 0 && (await read($, eraseA))
+    const minis = await read($, minisA)
+    const scene = plainText ? null : discussion({ name: shown, under, online: Boolean(person.online), bio: bio || (me ? 'Pas encore de bio : écris la tienne.' : ''), busy, photo: photo?.jpeg ?? '', thread: me ? null : thread, minis, note: me ? '' : erasing ? 'Les tiens s’effacent pour vous deux, les siens chez toi' : '\u{1F512} Lisible sur vos deux PC seulement', now: await $.clock.now() })
     const link = (key: string, label: string, run: () => void) => (
       <Button key={key} label={label} plain onPress={run}>
         <Text color="#ffffff" size="caption">{label}</Text>
@@ -582,17 +644,47 @@ export const register: Register = on => {
         )}
         <Box flexDirection="row" gap={1} justifyContent="space-between" alignItems="center">
           {reachable ? link('envoi-photo', '\u{1F4F7} Photo', () => $.clock.after(0, () => void sendPhoto($, name))) : null}
-          {latest && !plainText ? link('voir-photo', 'Ouvrir la photo', () => $.clock.after(0, () => void openPhoto($, latest))) : null}
+          {thread.length ? link('supprimer', erasing ? 'Terminé' : 'Supprimer', () => void update($, eraseA, was => !was)) : null}
           {thread.length && 'Svg' in el ? link('texte', plainText ? 'Voir les bulles' : 'Copier du texte', () => void update($, asTextA, was => !was)) : null}
         </Box>
       </Box>
     )
     if (scene && 'Svg' in el) {
+      const spots = scene.spots.filter(spot => (erasing ? spot.line.id : spot.line.photo))
       const alt = [`${shown}, ${under}`, bio, ...thread.slice(-10).map(line => `${line.mine ? 'Toi' : shown} : ${line.text}`)].filter(Boolean).join('\n')
       return (
         <Box flexDirection="column" alignItems="center" paddingY={1}>
           <Box position="relative">
             <el.Svg source={scene.source} alt={alt} width={scene.width} height={scene.height} />
+            <Box position="absolute" top={0} left={0} width="100%" height="100%" flexDirection="column">
+              {spots.flatMap((spot, i) => {
+                const { line, x, y, w, h: tall } = spot
+                const above = spots[i - 1]
+                const jpeg = line.photo ? minis[line.photo.mini] : ''
+                // En mode supprimer, une croix du côté libre de la bulle ; sinon la photo elle-même.
+                const at = erasing ? (line.mine ? x - 32 : x + w + 8) : x
+                const wide = erasing ? 24 : w
+                return [
+                  <Box key={`vide-${line.ts}`} height={0} flexGrow={y - (above ? above.y + above.h : 0)} />,
+                  <Box key={`rang-${line.ts}`} height={0} flexGrow={tall} flexDirection="row" alignItems="center">
+                    <Box width={0} flexGrow={at} />
+                    <Box width={0} flexGrow={wide}>
+                      {erasing ? (
+                        <Button key={`efface-${line.ts}`} label="Supprimer ce message" plain onPress={() => $.clock.after(0, () => void erase($, name, line))}>
+                          <el.Svg source={CROSS} alt="Supprimer ce message" width={24} height={24} />
+                        </Button>
+                      ) : (
+                        <Button key={`grand-${line.ts}`} label="Voir la photo en grand" plain onPress={() => viewPhoto($, line)}>
+                          {jpeg ? <el.Svg source={shot(jpeg, spot)} alt="Voir la photo en grand" width={w} height={tall} /> : <Text color="#ffffff">Voir la photo</Text>}
+                        </Button>
+                      )}
+                    </Box>
+                    <Box width={0} flexGrow={Math.max(1, scene.width - at - wide)} />
+                  </Box>,
+                ]
+              })}
+              <Box height={0} flexGrow={scene.height - (spots.length ? spots.at(-1)!.y + spots.at(-1)!.h : 0)} />
+            </Box>
             <Box position="absolute" left={0} bottom={0} width="100%" height={`${scene.dock}%`} flexDirection="column" alignItems="center" justifyContent="center">
               {controls}
             </Box>
@@ -609,11 +701,30 @@ export const register: Register = on => {
           {thread.slice(-20).map(line => (
             <Box key={`mp-${line.ts}`} flexDirection="column">
               <Text color="#b9a8ff" size="caption">{line.mine ? 'Toi' : shown}</Text>
-              {line.photo ? link(`photo-${line.ts}`, '\u{1F4F7} Ouvrir la photo', () => $.clock.after(0, () => void openPhoto($, line))) : <Text color="#ffffff">{line.text}</Text>}
+              {line.photo ? link(`photo-${line.ts}`, '\u{1F4F7} Voir la photo', () => void viewPhoto($, line)) : <Text color="#ffffff">{line.text}</Text>}
+              {erasing && line.id ? link(`efface-${line.ts}`, '✕ Supprimer', () => $.clock.after(0, () => void erase($, name, line))) : null}
             </Box>
           ))}
         </Box>
         {controls}
+      </Box>
+    )
+  })
+
+  on('ui.render', { component: 'Pane', requestId: 'salon-photo' }, async ($, e) => {
+    const el = $.ui.resolve(e)
+    const { Box, Button, Text } = el
+    const view = await read($, viewA)
+    if (!view) return <Text dimColor>Cette photo n’est plus là.</Text>
+    const k = Math.min(1200 / view.w, 720 / view.h, view.sharp ? 1.5 : 4)
+    const [wide, tall] = [Math.round(view.w * k), Math.round(view.h * k)]
+    return (
+      <Box flexDirection="column" gap={1} alignItems="center" justifyContent="center" paddingY={1}>
+        {view.jpeg && 'Svg' in el ? <el.Svg source={large(view.jpeg, wide, tall)} alt="Photo en grand" width={wide} height={tall} /> : <Text dimColor>Chargement de la photo…</Text>}
+        <Box flexDirection="row" gap={1}>
+          <Button key="telecharger" label="Télécharger" onPress={() => $.clock.after(0, () => void openPhoto($, view.line))} />
+          <Button key="fermer" label="Fermer" onPress={() => $.ui.close({ id: PHOTO_VIEW })} />
+        </Box>
       </Box>
     )
   })

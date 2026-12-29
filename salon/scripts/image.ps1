@@ -1,6 +1,7 @@
 # Photo privee. Sans -Open : choisir une image, en faire une copie JPEG et une miniature (sans position ni autres infos cachees).
+# Avec -View : une copie assez legere pour l'afficher en grand dans l'appli.
 # Avec -Open : ranger une photo recue dans Telechargements et l'ouvrir.
-param([Parameter(Mandatory)][string]$Dir, [string]$In = '', [string]$Open = '', [string]$To = '')
+param([Parameter(Mandatory)][string]$Dir, [string]$In = '', [string]$Open = '', [string]$View = '', [string]$To = '')
 $ErrorActionPreference = 'Stop'
 if ($Open) {
   $from = Join-Path $Dir ([IO.Path]::GetFileName($Open))
@@ -17,7 +18,7 @@ if ($Open) {
   exit 0
 }
 Add-Type -AssemblyName System.Drawing
-if (-not $In) {
+if (-not $In -and -not $View) {
   Add-Type -AssemblyName System.Windows.Forms
   $top = New-Object System.Windows.Forms.Form -Property @{ TopMost = $true; ShowInTaskbar = $false; Opacity = 0; StartPosition = 'CenterScreen' }
   $top.Show(); $top.Activate()
@@ -50,6 +51,16 @@ function Save-Copy($photo, [int]$side, [int]$max, [string]$out) {
     if ($quality -gt 50) { $quality -= 12 } else { $side = [int]($side * 0.8) }
     if ($side -lt 40) { throw 'image trop lourde' }
   }
+}
+if ($View) {
+  $from = Join-Path $Dir ([IO.Path]::GetFileName($View))
+  try {
+    $bytes = [IO.File]::ReadAllBytes($from)
+    if ($bytes.Length -lt 4 -or $bytes[0] -ne 0xFF -or $bytes[1] -ne 0xD8 -or $bytes[2] -ne 0xFF) { throw 'pas une photo' }
+    $photo = [System.Drawing.Image]::FromStream((New-Object IO.MemoryStream (, $bytes)))
+    try { "OK $(Save-Copy $photo 1600 92000 (Join-Path $Dir 'vue.jpg'))" } finally { $photo.Dispose() }
+  } finally { Remove-Item -LiteralPath $from -Force -ErrorAction SilentlyContinue }
+  exit 0
 }
 $photo = [System.Drawing.Image]::FromFile($In)
 try {
