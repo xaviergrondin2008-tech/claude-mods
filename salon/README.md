@@ -11,6 +11,10 @@ Tous les participants du salon voient ces messages, même ceux adressés à une 
 
 Chez un invité, `salon` doit être installé **avant** `shared-session`, sinon les `@nom` partent aussi à Claude : si ce plugin est déjà là, désinstalle-le puis réinstalle-le après `salon`.
 
+## Historique
+
+`/historique`, ou le bouton 🕘 au-dessus du message : revoir les messages de la conversation partagée, relus au salon. Utile quand la conversation affichée ne s'est pas remise à jour après une reconnexion.
+
 ## Images pour Claude
 
 Chez un invité sous Windows, une image jointe à un message (PNG, JPG, GIF ou WebP, 8 Mo au plus, 5 par message) arrive à Claude chez l'hôte. L'invité et l'hôte doivent avoir ce module. L'image passe par le serveur du partage, visible des participants, et reste dans le dossier de données du module chez l'hôte.

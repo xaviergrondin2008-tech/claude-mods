@@ -2,7 +2,7 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
 import { CROSS, discussion, GAME_H, gameButton, gameCard, isEmoji, large, linkCard, MEMBER_H, MEMBER_W, memberCard, shot, signCard, SMILE, voiceCard } from './discussion'
-import type { ChatLine, Mic, Person, Photos, Private, PrivatePhoto, PrivateVoice, Project, Room, Seen, View } from '../types'
+import type { Past as PastView, PastLine, ChatLine, Mic, Person, Photos, Private, PrivatePhoto, PrivateVoice, Project, Room, Seen, View } from '../types'
 
 const seenA = atom({ plugin: 'salon', key: 'seen' } as const, null as Seen | null)
 const photosA = atom({ plugin: 'salon', key: 'photos' } as const, {} as Photos)
@@ -72,6 +72,85 @@ async function loadProject($: EngineInterface) {
 async function browse($: EngineInterface, url: string) {
   const ran = webOnly(url) ? await $.process.run(['rundll32.exe', 'url.dll,FileProtocolHandler', url], { timeoutMs: 15_000 }).catch(() => null) : null
   if (ran?.exitCode !== 0) $.ui.toast('La page ne s’ouvre pas. Réessaie.')
+}
+
+// La conversation, relue au salon : elle est entière même quand celle affichée ici ne s'est pas remise à jour.
+const PAST_PANE = 'salon-historique'
+const pastA = atom({ plugin: 'salon', key: 'past' } as const, null as PastView | null)
+const PAST_LINES = 40
+const PAST_CHARS = 80_000
+const PAST_STEP = 3000
+type PastPage = { seq: number; more?: boolean; events: { seq: number; type: string; ts: number; body?: { kind?: unknown; text?: unknown; who?: unknown } }[] }
+
+async function eventsOf($: EngineInterface, room: Room, after: number): Promise<PastPage> {
+  if (!/^https:\/\//.test(room.server)) throw new Error('serveur de partage non sécurisé')
+  const res = await $.http.fetch(`${room.server}/api/rooms/${room.id}/events?after=${after}&wait=0&max=3000000`, { headers: { authorization: `Bearer ${room.token}` } })
+  if (!res.ok) throw new Error(`le serveur a répondu ${res.status}`)
+  const page = JSON.parse(res.text) as PastPage
+  if (!Array.isArray(page.events) || !Number.isInteger(page.seq)) throw new Error('réponse inattendue du serveur')
+  return page
+}
+
+// Une page : les derniers messages, ou ceux d'avant `before`.
+async function readPast($: EngineInterface, before?: number): Promise<PastView> {
+  const room = await read($, roomA)
+  if (!room) throw new Error('la conversation n’est plus partagée')
+  const host = (await read($, peopleA)).find(p => p.role === 'host')?.name ?? 'Hôte'
+  const found = new Map<number, PastLine>()
+  const take = (page: PastPage, until: number) => {
+    for (const { seq, type, ts, body } of page.events) {
+      if (type !== 'row' || seq > until || (body?.kind !== 'user' && body?.kind !== 'assistant') || typeof body.text !== 'string') continue
+      const text = body.text.replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, '').trim().slice(0, 12_000)
+      if (text) found.set(seq, { seq, ts, who: body.kind === 'assistant' ? '' : typeof body.who === 'string' && body.who ? body.who : host, text })
+    }
+  }
+  // Lit de `after` à `until`, et rend où la lecture s'arrête.
+  const span = async (after: number, until: number) => {
+    let at = after
+    for (let i = 0; i < 20 && at < until; i++) {
+      const page = await eventsOf($, room, at)
+      take(page, until)
+      if (!page.more || page.seq <= at) return Math.max(at, page.seq)
+      at = page.seq
+    }
+    return at
+  }
+  let from = before ?? room.seq ?? 0
+  // Ce que cette session n'a pas encore reçu.
+  if (before === undefined) await span(from, Number.MAX_SAFE_INTEGER)
+  for (let i = 0; i < 12 && from > 0 && found.size < PAST_LINES; i++) {
+    const start = Math.max(0, from - PAST_STEP)
+    await span(start, from)
+    from = start
+  }
+  const lines: PastLine[] = []
+  let chars = 0
+  for (const line of [...found.values()].sort((a, b) => b.seq - a.seq)) {
+    chars += line.text.length
+    if (lines.length && (lines.length >= PAST_LINES || chars > PAST_CHARS)) {
+      from = lines[0]!.seq - 1
+      break
+    }
+    lines.unshift(line)
+  }
+  return { phase: 'ready', lines, from, latest: before === undefined }
+}
+
+async function showPast($: EngineInterface, before?: number) {
+  await update($, pastA, was => ({ phase: 'loading' as const, lines: was?.lines ?? [], from: was?.from ?? 0, latest: was?.latest ?? true }))
+  try {
+    const past = await readPast($, before)
+    await update($, pastA, () => past)
+    for (const wait of [150, 600]) $.clock.after(wait, () => void $.ui.scroll({ in: PAST_PANE, to: 'end' }).catch(error => $.ui.log(`salon, défilement : ${String((error as Error)?.message ?? error)}`, { to: 'debug' })))
+  } catch (error) {
+    $.ui.log(`salon, historique : ${String((error as Error)?.message ?? error)}`, { to: 'debug' })
+    await update($, pastA, was => ({ phase: 'failed' as const, lines: was?.lines ?? [], from: was?.from ?? 0, latest: was?.latest ?? true }))
+  }
+}
+
+function openPast($: EngineInterface) {
+  $.clock.after(0, () => void showPast($))
+  return $.ui.open({ id: PAST_PANE, title: 'Historique', closeOnEscape: true })
 }
 
 function openMembers($: EngineInterface) {
@@ -950,6 +1029,7 @@ export const register: Register = on => {
     await $.command.register({ name: 'photo', description: 'Choisir ta photo de profil dans la session partagée', argumentHint: '[chemin de l’image | off]', immediate: true })
     await $.command.register({ name: 'profil', description: 'Voir ton profil, ou changer ta bio', argumentHint: '[ta bio | off]', immediate: true })
     await $.command.register({ name: 'membres', description: 'Voir qui est dans la conversation partagée', immediate: true })
+    await $.command.register({ name: 'historique', description: 'Revoir les messages de la conversation partagée', immediate: true })
     // Un rechargement a coupé le micro et l'écoute, s'il y en avait.
     await stopMic($, false).catch(() => {})
     await update($, micA, () => null)
@@ -997,6 +1077,37 @@ export const register: Register = on => {
   on('ui.render', { component: 'CommandOutput' }, async ($, e, next) => faces(await next(e), await facesFor($, $.ui.resolve(e).Button)))
   on('ui.render', { component: 'Pane', requestId: 'shared-room' }, async ($, e, next) => faces(await next(e), await facesFor($, $.ui.resolve(e).Button)))
 
+  on('command.run', { command: 'historique' }, async $ => {
+    if (!(await read($, roomA))) return { text: 'Rejoins d’abord la session partagée pour revoir ses messages.', isTextDisplayOnly: true }
+    await openPast($)
+    return { text: 'Voici les messages de la conversation.', isTextDisplayOnly: true }
+  })
+
+  on('ui.render', { component: 'Pane', requestId: 'salon-historique' }, async ($, e) => {
+    const el = $.ui.resolve(e)
+    const { Box, Button, Text } = el
+    if (!(await read($, roomA))) return <Text dimColor>La conversation n’est plus partagée.</Text>
+    const past = await read($, pastA)
+    const nicks = await read($, namesA)
+    const loading = !past || past.phase === 'loading'
+    const time = (ts: number) => new Date(ts).toLocaleString('fr-FR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })
+    return (
+      <Box flexDirection="column" gap={1} paddingY={1}>
+        {loading ? <Text dimColor>Je cherche les messages…</Text> : null}
+        {past?.phase === 'failed' ? <Text dimColor>Les messages n’ont pas pu être lus. Réessaie.</Text> : null}
+        {!loading && past.from > 0 ? <Button key="avant" label="⬆ Messages précédents" onPress={() => void showPast($, past.from)} /> : null}
+        {past?.phase === 'ready' && !past.lines.length ? <Text dimColor>Aucun message ici.</Text> : null}
+        {(past?.lines ?? []).map(line => (
+          <Box key={`passe-${line.seq}`} flexDirection="column">
+            <Text bold>{`${line.who ? (Object.hasOwn(nicks, line.who) ? nicks[line.who] : line.who) : 'Claude'} · ${time(line.ts)}`}</Text>
+            {'Markdown' in el ? <el.Markdown text={line.text} /> : <Text>{line.text}</Text>}
+          </Box>
+        ))}
+        {!loading ? <Button key="derniers" label={past.latest ? '🔄 Actualiser' : '⬇ Derniers messages'} onPress={() => void showPast($)} /> : null}
+      </Box>
+    )
+  })
+
   on('command.run', { command: 'membres' }, async $ => {
     if (!(await read($, roomA))) return { text: 'Partage ou rejoins une session pour voir les participants.', isTextDisplayOnly: true }
     await openMembers($)
@@ -1009,7 +1120,8 @@ export const register: Register = on => {
     const { Box, Button } = $.ui.resolve(e)
     const count = (await read($, peopleA)).filter(p => p.online).length
     return (
-      <Box flexDirection="row" justifyContent="flex-end">
+      <Box flexDirection="row" justifyContent="flex-end" gap={1}>
+        <Button key="historique" label="🕘 Historique" plain onPress={() => void openPast($)} />
         <Button key="membres" label={`\u{1F465} Participants · ${count} en ligne`} plain onPress={() => void openMembers($)} />
       </Box>
     )
